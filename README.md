@@ -20,7 +20,7 @@ Aplikacja co kilkanaście minut czyta skrzynkę pocztową (np. prywatną na o2.p
 ## Wdrożenie na Railway
 
 1. **New Project → Deploy from GitHub repo**: wybierz repozytorium `aplikacjastudia`. Railway sam wykryje `Dockerfile`.
-2. **Volume**: kliknij serwis → *Attach Volume*, mount path `/data`. Bez wolumenu każde wdrożenie kasuje bazę. Aplikacja sama czyta ścieżkę z `RAILWAY_VOLUME_MOUNT_PATH`.
+2. **Volume** (koniecznie): na planszy projektu kliknij prawym przyciskiem w puste miejsce (albo ⌘K / Ctrl+K) → utwórz wolumen (*Volume*) → wybierz usługę aplikacji → mount path `/data`. Jeśli u góry pojawi się przycisk *Deploy*, kliknij go. Bez wolumenu każde wdrożenie kasuje bazę i poczta jest pobierana od nowa (aplikacja pokazuje wtedy ostrzeżenie). Aplikacja sama czyta ścieżkę z `RAILWAY_VOLUME_MOUNT_PATH`.
 3. **Variables**: ustaw zmienne z tabeli poniżej.
 4. **Settings → Networking → Generate Domain**: dostaniesz adres `…up.railway.app`.
 5. Opcjonalnie **Healthcheck Path** = `/api/health`.

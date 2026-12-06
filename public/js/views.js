@@ -121,6 +121,7 @@ export async function viewDashboard(main) {
         </div>
 
         ${!d.mailConfigured || !d.aiEnabled ? setupNotice(d) : ''}
+        ${d.storageEphemeral ? html`<div class="notice warn" style="margin-top:22px">${icon('shield')}<div><strong>Dane nie są trwale zapisane.</strong> Aplikacja na Railway nie ma podpiętego wolumenu, więc po każdej aktualizacji baza znika i poczta jest pobierana od nowa. W Railway dodaj <b>Volume</b> do tej usługi z ścieżką <b>/data</b> (instrukcja w README).</div></div>` : ''}
         ${d.mailConfigured && d.sync?.last?.error ? html`<div class="notice warn" style="margin-top:22px">${icon('mail')}<div><strong>Nie udało się sprawdzić poczty.</strong> ${d.sync.last.error}<div class="btn-row" style="margin-top:10px"><button class="btn sm" data-sync>${icon('refresh', 'sm')}Spróbuj ponownie</button><a class="btn sm ghost" href="#/ustawienia">Szczegóły</a></div></div></div>` : ''}
         ${d.mailConfigured && d.sync?.running && !d.recent.length ? html`<div class="notice" style="margin-top:22px"><span class="spinner"></span><div><strong>Pobieram pocztę…</strong> Za chwilę pojawią się tu materiały. Pierwsze pobranie może potrwać kilka minut.</div></div>` : ''}
 
@@ -736,6 +737,7 @@ export async function viewSettings(main) {
       </div>
 
       <div class="section-head section"><h2>Poczta</h2></div>
+      ${s.storageEphemeral ? html`<div class="notice warn" style="margin-bottom:14px">${icon('shield')}<div><strong>Dane nie są trwale zapisane.</strong> Aplikacja na Railway nie ma podpiętego wolumenu, więc po każdej aktualizacji baza znika i poczta jest pobierana od nowa. W Railway dodaj <b>Volume</b> do tej usługi z ścieżką <b>/data</b> (instrukcja w README).</div></div>` : ''}
       <div class="card pad">
         ${s.mail.configured
           ? html`<dl class="kv">

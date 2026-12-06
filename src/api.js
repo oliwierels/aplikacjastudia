@@ -110,6 +110,7 @@ api.get('/me', (req, res) => {
     mailConfigured: mailConfigured(),
     mailMissing: mailMissing(),
     passwordRequired: passwordRequired(),
+    storageEphemeral: config.storageEphemeral,
   });
 });
 
@@ -174,6 +175,7 @@ api.get('/dashboard', (req, res) => {
     mailConfigured: mailConfigured(),
     mailMissing: mailMissing(),
     passwordRequired: passwordRequired(),
+    storageEphemeral: config.storageEphemeral,
   });
 });
 
@@ -684,6 +686,7 @@ api.get('/settings', (req, res) => {
     syncLog: db.prepare('SELECT * FROM sync_log ORDER BY id DESC LIMIT 8').all(),
     queue: queueStatus(),
     dataDir: config.dataDir,
+    storageEphemeral: config.storageEphemeral,
   });
 });
 

@@ -34,10 +34,15 @@ const dataDir = path.resolve(
   process.env.DATA_DIR || process.env.RAILWAY_VOLUME_MOUNT_PATH || './data',
 );
 fs.mkdirSync(path.join(dataDir, 'attachments'), { recursive: true });
+// Na Railway bez wolumenu dysk kontenera jest czyszczony przy każdym wdrożeniu:
+// baza znika, a poczta jest pobierana (i porządkowana przez AI) od nowa.
+const onRailway = Boolean(process.env.RAILWAY_PROJECT_ID || process.env.RAILWAY_SERVICE_ID);
+const storageEphemeral = onRailway && !process.env.RAILWAY_VOLUME_MOUNT_PATH && !process.env.DATA_DIR;
 
 export const config = {
   port: int(process.env.PORT, 3000),
   dataDir,
+  storageEphemeral,
   dbPath: path.join(dataDir, 'studia.sqlite'),
   attachmentsDir: path.join(dataDir, 'attachments'),
 

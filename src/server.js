@@ -48,6 +48,9 @@ app.use((req, res) => res.sendFile(path.join(publicDir, 'index.html')));
 app.listen(config.port, '0.0.0.0', () => {
   console.log(`📚 Studia działa na porcie ${config.port}`);
   console.log(`   dane: ${config.dataDir}`);
+  if (config.storageEphemeral) {
+    console.warn('   UWAGA: brak wolumenu Railway — baza zniknie przy następnym wdrożeniu. Dodaj Volume z mount path /data (README).');
+  }
   console.log(`   poczta: ${mailConfigured() ? `${config.imap.user} @ ${config.imap.host}` : 'nie skonfigurowana'}`);
   console.log(`   AI: ${aiConfigured() ? config.ai.model : 'wyłączone (brak ANTHROPIC_API_KEY)'}`);
 });
