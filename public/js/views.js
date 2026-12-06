@@ -174,9 +174,19 @@ export async function viewDashboard(main) {
     main.querySelectorAll('[data-sync]').forEach((b) => b.addEventListener('click', syncNowClick));
   };
   await render();
-  const onChange = () => render().catch(() => {});
+  const onChange = (e) => {
+    if (e?.detail?.live && userBusy(main)) return;
+    render().catch(() => {});
+  };
   window.addEventListener('data:changed', onChange);
   return () => window.removeEventListener('data:changed', onChange);
+}
+
+/** Czy ktoś właśnie coś wpisuje — wtedy nie przerysowujemy widoku w tle. */
+function userBusy(root) {
+  const a = document.activeElement;
+  if (a && root.contains(a) && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)) return true;
+  return [...root.querySelectorAll('input[type=text],input[type=search],input:not([type]),textarea')].some((el) => el.value.trim());
 }
 
 function aiCard(d) {
@@ -316,7 +326,10 @@ export async function viewList(main, { view, query }) {
   }
   more.querySelector('button').addEventListener('click', () => load());
   await load();
-  const onChange = () => load(true).catch(() => {});
+  const onChange = (e) => {
+    if (e?.detail?.live && (userBusy(main) || window.scrollY > 300)) return;
+    load(true).catch(() => {});
+  };
   window.addEventListener('data:changed', onChange);
   return () => window.removeEventListener('data:changed', onChange);
 }

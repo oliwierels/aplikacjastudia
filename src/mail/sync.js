@@ -3,15 +3,22 @@ import { ImapFlow } from 'imapflow';
 import { config, mailConfigured } from '../config.js';
 import { db, getSetting, setSetting } from '../db.js';
 import { ingestRawEmail } from './ingest.js';
+import { kickProcessor } from '../processor.js';
 
 let running = null;
 let lastError = null;
+// Postęp trwającej synchronizacji (ile maili już pobrano), widoczny w aplikacji na bieżąco.
+let progress = null;
+// Cała synchronizacja nie może trwać dłużej niż to (zabezpieczenie przed zawieszonym połączeniem).
+const SYNC_WATCHDOG_MS = 30 * 60 * 1000;
 
 export function syncStatus() {
   const last = db.prepare('SELECT * FROM sync_log ORDER BY id DESC LIMIT 1').get();
   return {
     configured: mailConfigured(),
     running: Boolean(running),
+    fetched: progress ? progress.added : 0,
+    stage: progress ? progress.stage : null,
     last: last || null,
     lastError,
     intervalMinutes: config.syncIntervalMinutes,
@@ -22,6 +29,9 @@ function polishImapError(err) {
   const msg = String(err?.responseText || err?.message || err);
   if (err?.authenticationFailed || /auth|login|credentials|LOGIN failed/i.test(msg)) {
     return `Logowanie do skrzynki nie powiodło się (${msg}). Sprawdź IMAP_USER i IMAP_PASSWORD. Konta Microsoft 365 nie przyjmują logowania hasłem przez IMAP — zobacz README.`;
+  }
+  if (/TIMEOUT|timed? ?out/i.test(`${err?.code || ''} ${msg}`)) {
+    return `Serwer ${config.imap.host} nie odpowiada (${err?.code || msg}). Sprawdź, czy w ustawieniach poczty jest włączony dostęp IMAP.`;
   }
   if (/ENOTFOUND|EAI_AGAIN/.test(msg)) return `Nie znaleziono serwera ${config.imap.host}. Sprawdź IMAP_HOST.`;
   if (/ETIMEDOUT|ECONNREFUSED|ECONNRESET/.test(msg)) {
@@ -55,7 +65,7 @@ async function foldersToSync(client) {
   return out.length ? out : [{ path: 'INBOX', inbox: true, junk: false }];
 }
 
-async function syncFolder(client, { path: folder, junk }, budget) {
+async function syncFolder(client, { path: folder, junk }, budget, onBatch) {
   const lock = await client.getMailboxLock(folder, { readOnly: true });
   let added = 0;
   try {
@@ -93,6 +103,7 @@ async function syncFolder(client, { path: folder, junk }, budget) {
         lastUid = Math.max(lastUid, m.uid);
       }
       setSetting(stateKey, JSON.stringify({ uidValidity, lastUid }));
+      onBatch?.(added);
     }
     setSetting(stateKey, JSON.stringify({ uidValidity, lastUid: Math.max(lastUid, ...uids, 0) }));
   } finally {
@@ -105,6 +116,7 @@ async function doSync() {
   const log = db.prepare('INSERT INTO sync_log DEFAULT VALUES').run();
   const logId = Number(log.lastInsertRowid);
   let added = 0;
+  progress = { added: 0, stage: 'connect' };
   const client = new ImapFlow({
     host: config.imap.host,
     port: config.imap.port,
@@ -112,16 +124,33 @@ async function doSync() {
     auth: { user: config.imap.user, pass: config.imap.pass },
     tls: { rejectUnauthorized: config.imap.rejectUnauthorized },
     logger: false,
+    connectionTimeout: 30_000,
+    greetingTimeout: 30_000,
   });
   client.on('error', (err) => console.error('[sync] Błąd połączenia IMAP:', err?.message || err));
+  const watchdog = setTimeout(() => {
+    console.error('[sync] Synchronizacja trwa zbyt długo — przerywam połączenie.');
+    try {
+      client.close();
+    } catch {
+      /* ignore */
+    }
+  }, SYNC_WATCHDOG_MS);
   try {
     await client.connect();
+    progress.stage = 'fetch';
     let budget = config.maxMessagesPerSync;
     const folders = await foldersToSync(client);
     const problems = [];
     for (const folder of folders) {
       try {
-        const n = await syncFolder(client, folder, budget);
+        const before = added;
+        // Po każdej paczce: licznik w dzienniku i AI od razu porządkuje to, co już przyszło.
+        const n = await syncFolder(client, folder, budget, (inFolder) => {
+          progress.added = before + inFolder;
+          db.prepare('UPDATE sync_log SET new_count = ? WHERE id = ?').run(progress.added, logId);
+          if (inFolder) kickProcessor();
+        });
         added += n;
         budget = Math.max(10, budget - n);
       } catch (err) {
@@ -147,6 +176,8 @@ async function doSync() {
       /* ignore */
     }
   }
+  clearTimeout(watchdog);
+  progress = null;
   // Trzymamy tylko ostatnie 200 wpisów dziennika.
   db.prepare('DELETE FROM sync_log WHERE id < ?').run(logId - 200);
   return added;

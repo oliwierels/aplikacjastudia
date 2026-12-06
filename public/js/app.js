@@ -159,7 +159,7 @@ function renderSync(st) {
     sub = 'Zobacz Ustawienia';
   } else if (sync.running) {
     title = 'Sprawdzam pocztę…';
-    sub = 'To może chwilę potrwać';
+    sub = sync.fetched ? `Pobrano już ${sync.fetched}` : sync.stage === 'connect' ? 'Łączę ze skrzynką…' : 'To może chwilę potrwać';
     busy = true;
   } else if (sync.lastError) {
     title = 'Problem z pocztą';
@@ -170,7 +170,7 @@ function renderSync(st) {
     sub = `Sprawdzono ${ago(sync.last?.finished_at)}`;
   }
   if (queue.pending > 0) {
-    sub = `AI porządkuje: ${queue.pending}`;
+    sub = sync.running && sync.fetched ? `Pobrano ${sync.fetched} · AI porządkuje: ${queue.pending}` : `AI porządkuje: ${queue.pending}`;
     busy = true;
   }
   box.classList.toggle('error', err);
@@ -192,6 +192,8 @@ export async function syncNowClick() {
 }
 
 let lastBusy = false;
+let liveSig = '';
+let liveAt = 0;
 async function poll(force = false) {
   clearTimeout(state.pollTimer);
   try {
@@ -203,6 +205,17 @@ async function poll(force = false) {
     if (lastBusy && !busy) {
       window.dispatchEvent(new CustomEvent('data:changed'));
       refreshCounts();
+    } else if (busy) {
+      // W trakcie długiego pobierania pokazujemy nowe rzeczy co jakiś czas, nie dopiero na końcu.
+      const sig = `${st.sync.fetched || 0}|${st.queue.done || 0}`;
+      if (sig !== liveSig && Date.now() - liveAt > 20000) {
+        if (liveSig) {
+          window.dispatchEvent(new CustomEvent('data:changed', { detail: { live: true } }));
+          refreshCounts();
+        }
+        liveSig = sig;
+        liveAt = Date.now();
+      }
     }
     lastBusy = busy;
     state.pollTimer = setTimeout(poll, busy || force ? 3500 : 60000);
