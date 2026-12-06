@@ -1,0 +1,129 @@
+// Synchronizacja skrzynki przez IMAP (tylko odczyt — aplikacja niczego w skrzynce nie zmienia).
+import { ImapFlow } from 'imapflow';
+import { config, mailConfigured } from '../config.js';
+import { db, getSetting, setSetting } from '../db.js';
+import { ingestRawEmail } from './ingest.js';
+
+let running = null;
+let lastError = null;
+
+export function syncStatus() {
+  const last = db.prepare('SELECT * FROM sync_log ORDER BY id DESC LIMIT 1').get();
+  return {
+    configured: mailConfigured(),
+    running: Boolean(running),
+    last: last || null,
+    lastError,
+    intervalMinutes: config.syncIntervalMinutes,
+  };
+}
+
+function polishImapError(err) {
+  const msg = String(err?.responseText || err?.message || err);
+  if (err?.authenticationFailed || /auth|login|credentials|LOGIN failed/i.test(msg)) {
+    return `Logowanie do skrzynki nie powiodło się (${msg}). Sprawdź IMAP_USER i IMAP_PASSWORD. Konta Microsoft 365 nie przyjmują logowania hasłem przez IMAP — zobacz README.`;
+  }
+  if (/ENOTFOUND|EAI_AGAIN/.test(msg)) return `Nie znaleziono serwera ${config.imap.host}. Sprawdź IMAP_HOST.`;
+  if (/ETIMEDOUT|ECONNREFUSED|ECONNRESET/.test(msg)) {
+    return `Brak połączenia z serwerem ${config.imap.host}:${config.imap.port} (${msg}).`;
+  }
+  return msg;
+}
+
+async function syncFolder(client, folder, budget) {
+  const lock = await client.getMailboxLock(folder, { readOnly: true });
+  let added = 0;
+  try {
+    const mb = client.mailbox;
+    const uidValidity = String(mb.uidValidity);
+    const stateKey = `imap:${folder}`;
+    const state = JSON.parse(getSetting(stateKey, '{}'));
+    let lastUid = state.uidValidity === uidValidity ? Number(state.lastUid || 0) : 0;
+
+    let uids;
+    if (!lastUid) {
+      const since = new Date(Date.now() - config.syncSinceDays * 86400000);
+      uids = (await client.search({ since }, { uid: true })) || [];
+    } else {
+      uids = ((await client.search({ uid: `${lastUid + 1}:*` }, { uid: true })) || []).filter((u) => u > lastUid);
+    }
+    uids.sort((a, b) => a - b);
+    // Przy pierwszej synchronizacji bierzemy najnowsze maile, jeśli jest ich dużo.
+    if (uids.length > budget) uids = uids.slice(-budget);
+
+    for (let i = 0; i < uids.length; i += 25) {
+      const batch = uids.slice(i, i + 25);
+      const fetched = [];
+      // Wewnątrz pętli fetch nie wolno wykonywać innych komend IMAP — najpierw zbieramy.
+      for await (const msg of client.fetch(batch.join(','), { uid: true, source: true }, { uid: true })) {
+        fetched.push({ uid: msg.uid, source: msg.source });
+      }
+      for (const m of fetched) {
+        try {
+          const id = await ingestRawEmail(m.source, { folder, uid: m.uid, uidValidity });
+          if (id) added++;
+        } catch (err) {
+          console.error(`[sync] Nie udało się zapisać maila UID ${m.uid}:`, err);
+        }
+        lastUid = Math.max(lastUid, m.uid);
+      }
+      setSetting(stateKey, JSON.stringify({ uidValidity, lastUid }));
+    }
+    setSetting(stateKey, JSON.stringify({ uidValidity, lastUid: Math.max(lastUid, ...uids, 0) }));
+  } finally {
+    lock.release();
+  }
+  return added;
+}
+
+async function doSync() {
+  const log = db.prepare('INSERT INTO sync_log DEFAULT VALUES').run();
+  const logId = Number(log.lastInsertRowid);
+  let added = 0;
+  const client = new ImapFlow({
+    host: config.imap.host,
+    port: config.imap.port,
+    secure: config.imap.secure,
+    auth: { user: config.imap.user, pass: config.imap.pass },
+    tls: { rejectUnauthorized: config.imap.rejectUnauthorized },
+    logger: false,
+  });
+  client.on('error', (err) => console.error('[sync] Błąd połączenia IMAP:', err?.message || err));
+  try {
+    await client.connect();
+    let budget = config.maxMessagesPerSync;
+    for (const folder of config.imap.folders) {
+      const n = await syncFolder(client, folder, budget);
+      added += n;
+      budget = Math.max(10, budget - n);
+    }
+    await client.logout();
+    lastError = null;
+    db.prepare("UPDATE sync_log SET finished_at = datetime('now'), new_count = ? WHERE id = ?").run(added, logId);
+  } catch (err) {
+    lastError = polishImapError(err);
+    console.error('[sync]', lastError);
+    db.prepare("UPDATE sync_log SET finished_at = datetime('now'), new_count = ?, error = ? WHERE id = ?").run(
+      added, lastError, logId,
+    );
+    try {
+      client.close();
+    } catch {
+      /* ignore */
+    }
+  }
+  // Trzymamy tylko ostatnie 200 wpisów dziennika.
+  db.prepare('DELETE FROM sync_log WHERE id < ?').run(logId - 200);
+  return added;
+}
+
+/** Uruchamia synchronizację (jedna naraz). Zwraca liczbę nowych maili. */
+export function syncNow() {
+  if (!mailConfigured()) return Promise.resolve(0);
+  if (!running) {
+    running = doSync().finally(() => {
+      running = null;
+    });
+  }
+  return running;
+}
