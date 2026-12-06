@@ -8,8 +8,10 @@ import path from 'node:path';
 process.env.DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'studia-test-'));
 process.env.UNIVERSITY_DOMAINS = 'uczelnia.edu.pl';
 
-const { db, fold, ftsQuery, setSender, senderTrust } = await import('../src/db.js');
-const { scoreMessage, looksStudyRelated } = await import('../src/mail/spam.js');
+const { db, fold, ftsQuery, setSender, senderTrust, setSetting } = await import('../src/db.js');
+const { scoreMessage, looksStudyRelated, teacherMatch } = await import('../src/mail/spam.js');
+const { simpleParser } = await import('mailparser');
+const { execFileSync } = await import('node:child_process');
 const { externalQuizzes, setArtifactStatus, newExternalQuizCount } = await import('../src/external-quizzes.js');
 const { classifyUrl, extractLinks } = await import('../src/mail/links.js');
 const { fileType, extractAttachmentText } = await import('../src/extract.js');
@@ -135,4 +137,28 @@ test('quizy od prowadzących: wykrywanie, odhaczanie i „to nie quiz”', () =>
   db.prepare('UPDATE messages SET quiz_flag = 1 WHERE id = ?').run(form);
   list = externalQuizzes();
   assert.deepEqual(list.map((q) => q.message_id).sort(), [quiz, form].sort());
+});
+
+test('newsletter rozpoznany w prawdziwym mailu (mailparser zbiera List-* w „list”)', async () => {
+  const p = await simpleParser('From: Sklep <sklep@shop.pl>\r\nList-Unsubscribe: <mailto:u@shop.pl>\r\nSubject: Promocja\r\n\r\nTylko dziś!');
+  const r = scoreMessage({ headers: p.headers, fromAddr: 'sklep@shop.pl', fromName: 'Sklep', subject: p.subject, text: p.text });
+  assert.equal(r.verdict, 'newsletter');
+});
+
+test('lista prowadzących: dopasowanie po imieniu, bez polskich znaków', () => {
+  setSetting('teacher_names', 'Rafał, Agnieszka Wiśniewska');
+  assert.equal(teacherMatch('Rafal Nowak', 'rafal.nowak@gmail.com'), 'Rafał');
+  assert.equal(teacherMatch('', 'agnieszka.wisniewska@gmail.com'), 'Agnieszka Wiśniewska');
+  assert.equal(teacherMatch('Agnieszka Nowak', 'an@gmail.com'), null);
+  assert.equal(teacherMatch('Rafałowski Sklep', 'sklep@x.pl'), null);
+  const r = scoreMessage({ headers: new Map(), fromAddr: 'rafal.nowak@gmail.com', fromName: 'Rafał Nowak', subject: 'Na zajęcia', text: 'W załączniku.' });
+  assert.equal(r.verdict, 'study');
+  setSetting('teacher_names', '');
+});
+
+test('serwer IMAP dobierany po adresie o2.pl', () => {
+  const out = execFileSync(process.execPath, ['--input-type=module', '-e', "const { config, mailMissing } = await import('./src/config.js'); console.log(JSON.stringify([config.imap.host, config.imap.hostFromPreset, mailMissing()]))"], {
+    env: { ...process.env, IMAP_HOST: '', IMAP_USER: 'mama@o2.pl', IMAP_PASSWORD: '' },
+  }).toString();
+  assert.deepEqual(JSON.parse(out), ['poczta.o2.pl', true, ['IMAP_PASSWORD']]);
 });

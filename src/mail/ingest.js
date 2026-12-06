@@ -7,7 +7,7 @@ import sanitizeHtml from 'sanitize-html';
 import { config, aiConfigured } from '../config.js';
 import { db, reindexMessage } from '../db.js';
 import { extractAttachmentText, fileType } from '../extract.js';
-import { scoreMessage } from './spam.js';
+import { looksStudyRelated, scoreMessage } from './spam.js';
 import { extractLinks } from './links.js';
 
 const MAX_ATTACHMENT_BYTES = 40 * 1024 * 1024;
@@ -79,6 +79,22 @@ export async function ingestRawEmail(raw, meta = {}) {
   const html = parsed.html ? cleanEmailHtml(parsed.html) : '';
 
   const spam = scoreMessage({ headers: parsed.headers, fromAddr, fromName, subject, text });
+  const studyWords = looksStudyRelated(subject, text);
+  if (meta.junk && !spam.trusted && !spam.teacher && spam.verdict !== 'spam') {
+    // Folder Spam w skrzynce: zostawiamy tylko to, co wygląda na studia (resztę odkładamy bez AI).
+    if (studyWords) {
+      spam.reasons.push('Serwer pocztowy odłożył do Spamu, ale treść dotyczy studiów');
+    } else {
+      spam.verdict = 'spam';
+      spam.certain = true;
+      spam.reasons.unshift('Serwer pocztowy odłożył do folderu Spam');
+    }
+  }
+  if (!aiConfigured() && spam.verdict === 'other' && studyWords) {
+    // Bez AI: zwykły mail ze słowami o zajęciach, kolokwiach itp. pokazujemy w materiałach.
+    spam.verdict = 'study';
+    spam.reasons.unshift('Treść dotyczy studiów');
+  }
   // Bez AI: pewny spam i newslettery od razu odkładamy; resztę pokazujemy.
   // Z AI: analizujemy wszystko poza pewnym spamem, nadawcami oznaczonymi jako "nie studia"
   // i newsletterami bez śladu studiów (skrzynka prywatna — szkoda pieniędzy na reklamy sklepów).

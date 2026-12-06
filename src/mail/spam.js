@@ -1,5 +1,5 @@
 import { config } from '../config.js';
-import { fold, senderTrust } from '../db.js';
+import { fold, getSetting, senderTrust } from '../db.js';
 
 // Frazy typowe dla spamu i phishingu (porównywane bez polskich znaków).
 const SPAM_PHRASES = [
@@ -36,6 +36,24 @@ const STUDY_WORDS = [
 export function looksStudyRelated(subject, text) {
   const hay = fold(`${subject || ''}\n${(text || '').slice(0, 4000)}`);
   return STUDY_WORDS.some((w) => hay.includes(w));
+}
+
+/** Lista prowadzących z Ustawień (albo z TEACHER_NAMES), np. „Rafał, Agnieszka Kowalska”. */
+export function teacherNames() {
+  return String(getSetting('teacher_names', config.teacherNames) || '')
+    .split(/[,;\n]+/)
+    .map((x) => x.trim())
+    .filter((x) => x.length >= 3);
+}
+
+/** Zwraca pasującą pozycję z listy prowadzących albo null (porównanie całych słów, bez polskich znaków). */
+export function teacherMatch(fromName, fromAddr = '') {
+  const words = new Set(fold(`${fromName || ''} ${(fromAddr || '').split('@')[0].replace(/[._-]+/g, ' ')}`).split(/[^a-z0-9]+/).filter(Boolean));
+  for (const t of teacherNames()) {
+    const parts = fold(t).split(/[^a-z0-9]+/).filter(Boolean);
+    if (parts.length && parts.every((w) => words.has(w))) return t;
+  }
+  return null;
 }
 
 function header(headers, name) {
@@ -103,8 +121,11 @@ export function scoreMessage({ headers, fromAddr, fromName, subject, text }) {
     reasons.push('Nazwa nadawcy podszywa się pod inny adres');
   }
 
+  // mailparser zbiera nagłówki List-* w jeden obiekt „list” (np. list.unsubscribe, list.id).
+  const listHeaders = headers?.get?.('list');
   const bulk =
     Boolean(header(headers, 'list-unsubscribe')) ||
+    Boolean(listHeaders?.unsubscribe || listHeaders?.id) ||
     /bulk|list/.test(header(headers, 'precedence').toLowerCase());
 
   if (trusted) {
@@ -118,6 +139,10 @@ export function scoreMessage({ headers, fromAddr, fromName, subject, text }) {
     };
   }
   if (score >= 6) return { score, reasons, verdict: 'spam', trusted: false, certain: score >= 10 };
+  const teacher = teacherMatch(fromName, fromAddr);
+  if (teacher) {
+    return { score, reasons: [`Nadawca z listy prowadzących (${teacher})`], verdict: 'study', trusted: false, certain: false, teacher };
+  }
   if (bulk) {
     return {
       score,

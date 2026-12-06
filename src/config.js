@@ -18,6 +18,16 @@ function list(v) {
     .filter(Boolean);
 }
 
+// Serwer IMAP dobierany po adresie, gdy IMAP_HOST nie jest ustawiony.
+const IMAP_PRESETS = {
+  'o2.pl': 'poczta.o2.pl',
+  'gmail.com': 'imap.gmail.com',
+  'googlemail.com': 'imap.gmail.com',
+};
+const imapUser = (process.env.IMAP_USER || '').trim();
+const imapHostEnv = (process.env.IMAP_HOST || '').trim();
+const imapPreset = IMAP_PRESETS[(imapUser.split('@')[1] || '').toLowerCase()] || '';
+
 // Na Railway wolumen jest montowany pod ścieżką z RAILWAY_VOLUME_MOUNT_PATH.
 // Lokalnie dane lądują w ./data.
 const dataDir = path.resolve(
@@ -36,15 +46,17 @@ export const config = {
   studentName: (process.env.STUDENT_NAME || '').trim(),
 
   imap: {
-    host: (process.env.IMAP_HOST || '').trim(),
+    host: imapHostEnv || imapPreset,
+    hostFromPreset: !imapHostEnv && Boolean(imapPreset),
     port: int(process.env.IMAP_PORT, 993),
     secure: bool(process.env.IMAP_SECURE, true),
-    user: (process.env.IMAP_USER || '').trim(),
-    pass: process.env.IMAP_PASSWORD || '',
-    folders: (process.env.IMAP_FOLDERS || 'INBOX')
-      .split(',')
-      .map((s) => s.trim())
-      .filter(Boolean),
+    user: imapUser,
+    // Wklejone hasło bywa zakończone znakiem nowej linii.
+    pass: (process.env.IMAP_PASSWORD || '').replace(/[\r\n]+$/, ''),
+    // null = wszystkie foldery poza Wysłanymi, Kopiami roboczymi i Koszem (także Spam: aplikacja ma własny filtr).
+    folders: process.env.IMAP_FOLDERS && process.env.IMAP_FOLDERS.trim().toLowerCase() !== 'auto'
+      ? process.env.IMAP_FOLDERS.split(',').map((s) => s.trim()).filter(Boolean)
+      : null,
     rejectUnauthorized: bool(process.env.IMAP_TLS_REJECT_UNAUTHORIZED, true),
   },
   syncIntervalMinutes: Math.max(0, int(process.env.SYNC_INTERVAL_MINUTES, 15)),
@@ -55,6 +67,8 @@ export const config = {
   trustedDomains: list(process.env.UNIVERSITY_DOMAINS),
   // Dodatkowi zaufani nadawcy: pełne adresy lub domeny.
   trustedSenders: list(process.env.TRUSTED_SENDERS),
+  // Imiona / nazwiska prowadzących (po przecinku); można je też zmienić w Ustawieniach aplikacji.
+  teacherNames: (process.env.TEACHER_NAMES || '').trim(),
 
   ai: {
     apiKey: process.env.ANTHROPIC_API_KEY || '',
@@ -66,5 +80,14 @@ export const config = {
 
 export const mailConfigured = () =>
   Boolean(config.imap.host && config.imap.user && config.imap.pass);
+
+/** Których zmiennych poczty brakuje (same nazwy, bez wartości). */
+export function mailMissing() {
+  const out = [];
+  if (!config.imap.user) out.push('IMAP_USER');
+  if (!config.imap.pass) out.push('IMAP_PASSWORD');
+  if (!config.imap.host) out.push('IMAP_HOST');
+  return out;
+}
 
 export const aiConfigured = () => Boolean(config.ai.apiKey);

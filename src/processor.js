@@ -2,6 +2,7 @@
 import { aiConfigured, config } from './config.js';
 import { db, findOrCreateCourse, reindexMessage, senderTrust, setSender } from './db.js';
 import { analyzeMessage } from './ai.js';
+import { teacherMatch } from './mail/spam.js';
 
 let active = 0;
 let wakeTimer = null;
@@ -64,7 +65,10 @@ async function processOne(id) {
   const attachments = db.prepare('SELECT * FROM attachments WHERE message_id = ?').all(id);
   const courses = db.prepare('SELECT name FROM courses ORDER BY name').all().map((c) => c.name);
   try {
-    const analysis = await analyzeMessage(message, attachments, courses, { knownSender: senderTrust(message.from_addr) === 'study' });
+    const analysis = await analyzeMessage(message, attachments, courses, {
+      knownSender: senderTrust(message.from_addr) === 'study',
+      teacher: teacherMatch(message.from_name, message.from_addr),
+    });
     applyAnalysis(id, analysis);
   } catch (err) {
     console.error(`[ai] Analiza maila ${id} nie powiodła się:`, err?.message || err);

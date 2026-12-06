@@ -30,26 +30,30 @@ Aplikacja co kilkanaście minut czyta skrzynkę pocztową (np. prywatną na o2.p
 | Zmienna | Wymagana | Opis |
 |---|---|---|
 | `ANTHROPIC_API_KEY` | tak* | Klucz z Claude Console (Settings → API keys). Klucz pokazuje się tylko raz. |
-| `IMAP_HOST` | tak** | Serwer IMAP, dla o2: `poczta.o2.pl` (patrz niżej) |
+| `IMAP_HOST` | nie*** | Serwer IMAP. Dla adresów @o2.pl i @gmail.com dobierany sam (`poczta.o2.pl`, `imap.gmail.com`) |
 | `IMAP_USER` | tak** | Pełny adres e-mail, np. `imie.nazwisko@o2.pl` |
 | `IMAP_PASSWORD` | tak** | Hasło do skrzynki (przy logowaniu dwustopniowym: hasło do programu pocztowego) |
 | `APP_PASSWORD` | zalecane | Hasło do aplikacji. **Bez niego aplikacja jest otwarta dla każdego, kto zna link.** Logowanie zapamiętuje się na rok. |
 | `UNIVERSITY_DOMAINS` | nie | Domeny uczelni, np. `uw.edu.pl`, jeśli prowadzący piszą z uczelnianych adresów. Przy prywatnej skrzynce nie jest potrzebne: aplikacja sama uczy się nadawców. |
 | `STUDENT_NAME` | nie | Imię do powitania na pulpicie |
 | `IMAP_PORT` / `IMAP_SECURE` | nie | Domyślnie `993` / `true` |
-| `IMAP_FOLDERS` | nie | Foldery po przecinku, domyślnie `INBOX` |
+| `IMAP_FOLDERS` | nie | Foldery po przecinku. Domyślnie wszystkie poza Wysłanymi, Kopiami roboczymi i Koszem, także Spam: z niego aplikacja bierze tylko maile o studiach |
 | `SYNC_INTERVAL_MINUTES` | nie | Co ile minut sprawdzać pocztę (domyślnie 15, `0` = tylko ręcznie) |
 | `SYNC_SINCE_DAYS` | nie | Jak daleko wstecz czytać przy pierwszej synchronizacji (domyślnie 120 dni) |
+| `TEACHER_NAMES` | nie | Imiona lub nazwiska prowadzących, np. `Rafał, Agnieszka`. Maile od nich trafiają do materiałów. Listę można też zmienić w *Ustawieniach* aplikacji |
 | `TRUSTED_SENDERS` | nie | Nadawcy materiałów ustawieni z góry: adresy lub domeny po przecinku (można też w *Ustawieniach*) |
 | `ANTHROPIC_MODEL` | nie | Model Claude (domyślnie `claude-opus-5-5`) |
 | `AI_CONCURRENCY` | nie | Ile maili analizować równolegle (1–4, domyślnie 2) |
 
 \* Bez klucza aplikacja działa (spam filtrowany regułami, czytanie, wyszukiwanie, quizy od prowadzących), ale bez asystenta, streszczeń, przedmiotów, terminów, własnych quizów i fiszek.
 \*\* Bez skrzynki materiały można dodawać ręcznie (pliki i .eml).
+\*\*\* Dla innych dostawców trzeba go podać.
+
+Poczta jest sprawdzana automatycznie co `SYNC_INTERVAL_MINUTES` minut (domyślnie 15) i zaraz po starcie. Jeśli czegoś brakuje albo logowanie się nie uda, pulpit aplikacji pokazuje, co poprawić.
 
 ### Skrzynka: jaki serwer?
 
-- **o2.pl**: `IMAP_HOST=poczta.o2.pl`, port `993` z SSL (to domyślne ustawienia aplikacji, więc `IMAP_PORT` i `IMAP_SECURE` można pominąć). W poczcie o2 trzeba włączyć dostęp przez IMAP: *Ustawienia → Opcje → IMAP/POP*. Jeśli konto ma logowanie dwustopniowe, zwykłe hasło nie zadziała: trzeba utworzyć hasło do programu pocztowego (*Bezpieczeństwo → Logowanie dwustopniowe → Hasła do programów pocztowych*) i wpisać je jako `IMAP_PASSWORD`. Te ustawienia pochodzą z poradników konfiguracji programów pocztowych (BlueMail, Mailbird); oficjalnej strony pomocy o2 z nimi nie udało się potwierdzić, a nazwy menu w o2 mogą się zmieniać.
+- **o2.pl**: serwer `poczta.o2.pl`, port `993` z SSL. Aplikacja ustawia to sama dla adresu @o2.pl, więc wystarczą `IMAP_USER` i `IMAP_PASSWORD`. W poczcie o2 trzeba włączyć dostęp przez IMAP: *Ustawienia → Opcje → IMAP/POP*. Jeśli konto ma logowanie dwustopniowe, zwykłe hasło nie zadziała: trzeba utworzyć hasło do programu pocztowego (*Bezpieczeństwo → Logowanie dwustopniowe → Hasła do programów pocztowych*) i wpisać je jako `IMAP_PASSWORD`. Te ustawienia pochodzą z poradników konfiguracji programów pocztowych (BlueMail, Mailbird); oficjalnej strony pomocy o2 z nimi nie udało się potwierdzić, a nazwy menu w o2 mogą się zmieniać.
 - **Google (Gmail / Google Workspace)**: `IMAP_HOST=imap.gmail.com`. Konto musi mieć weryfikację dwuetapową. Hasło aplikacji tworzy się na myaccount.google.com/apppasswords.
 - **Microsoft 365 / Outlook**: serwer to `outlook.office365.com`, ale Microsoft wymaga logowania OAuth2, więc **samo hasło nie zadziała**. Wtedy: przekierowanie poczty na skrzynkę IMAP albo ręczne wrzucanie maili.
 - **Inny serwer**: adres IMAP jest zwykle na stronie pomocy dostawcy („konfiguracja programu pocztowego”).

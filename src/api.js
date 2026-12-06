@@ -1,10 +1,11 @@
 import express from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
-import { config, aiConfigured, mailConfigured } from './config.js';
-import { db, findOrCreateCourse, ftsQuery, parseJson, reindexMessage, removeSender, senderTrust, setSender } from './db.js';
+import { config, aiConfigured, mailConfigured, mailMissing } from './config.js';
+import { db, findOrCreateCourse, ftsQuery, getSetting, parseJson, reindexMessage, removeSender, senderTrust, setSender, setSetting } from './db.js';
 import { loginHandler, logoutHandler, passwordRequired, requireAuth } from './auth.js';
 import { syncNow, syncStatus } from './mail/sync.js';
+import { teacherMatch, teacherNames } from './mail/spam.js';
 import { ingestManual, ingestRawEmail } from './mail/ingest.js';
 import { docxToHtml, extractAttachmentText, fileType } from './extract.js';
 import { askAboutMaterial, generateQuiz, AiError } from './ai.js';
@@ -107,6 +108,7 @@ api.get('/me', (req, res) => {
     name: config.studentName,
     aiEnabled: aiConfigured(),
     mailConfigured: mailConfigured(),
+    mailMissing: mailMissing(),
     passwordRequired: passwordRequired(),
   });
 });
@@ -170,6 +172,8 @@ api.get('/dashboard', (req, res) => {
     queue: queueStatus(),
     aiEnabled: aiConfigured(),
     mailConfigured: mailConfigured(),
+    mailMissing: mailMissing(),
+    passwordRequired: passwordRequired(),
   });
 });
 
@@ -666,8 +670,12 @@ api.get('/settings', (req, res) => {
     mail: {
       configured: mailConfigured(),
       host: config.imap.host,
+      hostFromPreset: config.imap.hostFromPreset,
+      missing: mailMissing(),
       user: mask(config.imap.user),
-      folders: config.imap.folders,
+      folders: config.imap.folders || parseJson(getSetting('imap:folders'), null)?.folders || ['wszystkie poza Wysłanymi i Koszem'],
+      folderProblems: parseJson(getSetting('imap:folders'), null)?.problems || [],
+      teacherNames: teacherNames(),
       sinceDays: config.syncSinceDays,
       intervalMinutes: config.syncIntervalMinutes,
       trusted: [...config.trustedDomains, ...config.trustedSenders],
@@ -709,7 +717,49 @@ api.post('/senders', (req, res) => {
   if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(String(addr || '').trim())) return res.status(400).json({ error: 'Podaj poprawny adres e-mail.' });
   if (!['study', 'ignore'].includes(trust)) return res.status(400).json({ error: 'Nieprawidłowy rodzaj.' });
   setSender(addr, { trust, name: name || null });
-  res.json({ ok: true });
+  let moved = 0;
+  if (trust === 'study') {
+    const rows = db
+      .prepare("SELECT id FROM messages WHERE lower(from_addr) = ? AND verdict IN ('other', 'newsletter')")
+      .all(String(addr).trim().toLowerCase());
+    moved = promoteMessages(rows.map((r) => ({ id: r.id, reason: 'Nadawca materiałów (wskazany ręcznie)' })));
+  }
+  res.json({ ok: true, moved });
+});
+
+/** Przenosi do materiałów dotychczasowe maile od nadawców, których użytkowniczka wskazała jako prowadzących. */
+function promoteMessages(rows) {
+  let moved = 0;
+  const upd = db.prepare(
+    `UPDATE messages SET verdict = 'study', verdict_source = 'user', verdict_reason = ?,
+       ai_status = CASE WHEN ai_status IN ('skipped', 'disabled') AND ? THEN 'pending' ELSE ai_status END
+     WHERE id = ?`,
+  );
+  for (const r of rows) {
+    upd.run(r.reason, aiConfigured() ? 1 : 0, r.id);
+    moved++;
+  }
+  if (moved) kickProcessor();
+  return moved;
+}
+
+api.post('/settings/teacher-names', (req, res) => {
+  const names = String(req.body?.names ?? '')
+    .split(/[,;\n]+/)
+    .map((x) => x.trim())
+    .filter((x) => x.length >= 3)
+    .slice(0, 40);
+  setSetting('teacher_names', names.join(', '));
+  const candidates = db
+    .prepare("SELECT id, from_name, from_addr FROM messages WHERE verdict IN ('other', 'newsletter') AND verdict_source != 'user'")
+    .all();
+  const moved = promoteMessages(
+    candidates
+      .map((m) => ({ id: m.id, t: teacherMatch(m.from_name, m.from_addr) }))
+      .filter((m) => m.t)
+      .map((m) => ({ id: m.id, reason: `Nadawca z listy prowadzących (${m.t})` })),
+  );
+  res.json({ ok: true, names, moved });
 });
 
 api.delete('/senders/:addr', (req, res) => {

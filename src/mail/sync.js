@@ -30,7 +30,32 @@ function polishImapError(err) {
   return msg;
 }
 
-async function syncFolder(client, folder, budget) {
+// Folderów z tymi oznaczeniami nie czytamy (wysłane, robocze, kosz; „Wszystkie” w Gmailu to duplikaty).
+const SKIP_SPECIAL = new Set(['\\Sent', '\\Drafts', '\\Trash', '\\All', '\\Flagged', '\\Important']);
+const SKIP_NAME = /^(sent|wys[łl]ane|elementy wys|drafts|szkice|kopie robocze|robocze|trash|kosz|deleted|usuni[eę]te|outbox|do wys[łl]ania|templates|szablony)/i;
+const JUNK_NAME = /^(spam|junk|niechciane|bulk|wiadomo[sś]ci-?[sś]mieci)/i;
+
+/** Lista folderów do czytania: Odebrane na początku, Spam na końcu. */
+async function foldersToSync(client) {
+  if (config.imap.folders) {
+    return config.imap.folders.map((path) => ({ path, junk: JUNK_NAME.test(path.split(/[./]/).pop()) }));
+  }
+  const out = [];
+  for (const mb of await client.list()) {
+    if (mb.flags?.has('\\Noselect') || mb.flags?.has('\\NonExistent')) continue;
+    if (SKIP_SPECIAL.has(mb.specialUse)) continue;
+    if (!mb.specialUse && SKIP_NAME.test(mb.name)) continue;
+    out.push({
+      path: mb.path,
+      inbox: mb.specialUse === '\\Inbox' || mb.path.toUpperCase() === 'INBOX',
+      junk: mb.specialUse === '\\Junk' || JUNK_NAME.test(mb.name),
+    });
+  }
+  out.sort((a, b) => Number(Boolean(b.inbox)) - Number(Boolean(a.inbox)) || Number(a.junk) - Number(b.junk));
+  return out.length ? out : [{ path: 'INBOX', inbox: true, junk: false }];
+}
+
+async function syncFolder(client, { path: folder, junk }, budget) {
   const lock = await client.getMailboxLock(folder, { readOnly: true });
   let added = 0;
   try {
@@ -60,7 +85,7 @@ async function syncFolder(client, folder, budget) {
       }
       for (const m of fetched) {
         try {
-          const id = await ingestRawEmail(m.source, { folder, uid: m.uid, uidValidity });
+          const id = await ingestRawEmail(m.source, { folder, uid: m.uid, uidValidity, junk });
           if (id) added++;
         } catch (err) {
           console.error(`[sync] Nie udało się zapisać maila UID ${m.uid}:`, err);
@@ -92,11 +117,21 @@ async function doSync() {
   try {
     await client.connect();
     let budget = config.maxMessagesPerSync;
-    for (const folder of config.imap.folders) {
-      const n = await syncFolder(client, folder, budget);
-      added += n;
-      budget = Math.max(10, budget - n);
+    const folders = await foldersToSync(client);
+    const problems = [];
+    for (const folder of folders) {
+      try {
+        const n = await syncFolder(client, folder, budget);
+        added += n;
+        budget = Math.max(10, budget - n);
+      } catch (err) {
+        // Jeden niedostępny folder nie zatrzymuje reszty.
+        console.error(`[sync] Folder ${folder.path}:`, err?.message || err);
+        problems.push(folder.path);
+        if (!client.usable) throw err;
+      }
     }
+    setSetting('imap:folders', JSON.stringify({ folders: folders.map((f) => f.path), problems, at: new Date().toISOString() }));
     await client.logout();
     lastError = null;
     db.prepare("UPDATE sync_log SET finished_at = datetime('now'), new_count = ? WHERE id = ?").run(added, logId);

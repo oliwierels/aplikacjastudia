@@ -174,7 +174,7 @@ Dla każdego maila zwróć:
 
 Pisz ciepło i rzeczowo, bez żargonu. Nie wymyślaj informacji, których nie ma w mailu.`;
 
-export async function analyzeMessage(message, attachments, courseNames, { knownSender = false } = {}) {
+export async function analyzeMessage(message, attachments, courseNames, { knownSender = false, teacher = null } = {}) {
   // Do klasyfikacji wystarczy treść maila i początek każdego załącznika
   // (pełna treść trafia do quizów i pytań).
   const body = messageBody(message).slice(0, 40_000);
@@ -188,7 +188,7 @@ export async function analyzeMessage(message, attachments, courseNames, { knownS
     }
   }
   const userContent = `Istniejące przedmioty: ${courseNames.length ? courseNames.map((c) => `"${c}"`).join(', ') : '(jeszcze brak)'}
-${knownSender ? 'Ten nadawca przysyłał już wcześniej materiały ze studiów.\n' : ''}
+${knownSender ? 'Ten nadawca przysyłał już wcześniej materiały ze studiów.\n' : ''}${teacher ? `Nadawca pasuje do listy prowadzących podanej przez użytkowniczkę („${teacher}”), więc to najpewniej sprawa ze studiów — chyba że treść wyraźnie jest prywatna albo handlowa.\n` : ''}
 <mail>
 ${text}
 </mail>`;

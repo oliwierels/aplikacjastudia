@@ -121,6 +121,8 @@ export async function viewDashboard(main) {
         </div>
 
         ${!d.mailConfigured || !d.aiEnabled ? setupNotice(d) : ''}
+        ${d.mailConfigured && d.sync?.last?.error ? html`<div class="notice warn" style="margin-top:22px">${icon('mail')}<div><strong>Nie udało się sprawdzić poczty.</strong> ${d.sync.last.error}<div class="btn-row" style="margin-top:10px"><button class="btn sm" data-sync>${icon('refresh', 'sm')}Spróbuj ponownie</button><a class="btn sm ghost" href="#/ustawienia">Szczegóły</a></div></div></div>` : ''}
+        ${d.mailConfigured && d.sync?.running && !d.recent.length ? html`<div class="notice" style="margin-top:22px"><span class="spinner"></span><div><strong>Pobieram pocztę…</strong> Za chwilę pojawią się tu materiały. Pierwsze pobranie może potrwać kilka minut.</div></div>` : ''}
 
         <div class="stats">
           <a class="card stat" href="#/materialy"><span class="ico">${icon('book')}</span><span class="num">${d.counts.unread || 0}</span><span class="lbl">${plural(d.counts.unread || 0, 'nowy materiał', 'nowe materiały', 'nowych materiałów')}</span></a>
@@ -169,7 +171,7 @@ export async function viewDashboard(main) {
     bindSearch(main);
     bindDeadlineChecks(main);
     bindAiCard(main);
-    main.querySelector('[data-sync]')?.addEventListener('click', syncNowClick);
+    main.querySelectorAll('[data-sync]').forEach((b) => b.addEventListener('click', syncNowClick));
   };
   await render();
   const onChange = () => render().catch(() => {});
@@ -224,7 +226,7 @@ function bindAiCard(main) {
 
 function setupNotice(d) {
   const items = [];
-  if (!d.mailConfigured) items.push('połącz skrzynkę pocztową (zmienne IMAP_… w Railway)');
+  if (!d.mailConfigured) items.push(`połącz skrzynkę pocztową — w Railway brakuje: ${(d.mailMissing || ['IMAP_…']).join(', ')}`);
   if (!d.aiEnabled) items.push('dodaj klucz ANTHROPIC_API_KEY, żeby włączyć streszczenia, porządkowanie i quizy');
   return html`<div class="notice warn" style="margin-top:22px">${icon('settings')}<div><strong>Prawie gotowe.</strong> Żeby wszystko działało: ${items.join('; ')}. Szczegóły w <a href="#/ustawienia" style="text-decoration:underline">Ustawieniach</a>.</div></div>`;
 }
@@ -724,9 +726,9 @@ export async function viewSettings(main) {
       <div class="card pad">
         ${s.mail.configured
           ? html`<dl class="kv">
-              <dt>Serwer</dt><dd>${s.mail.host}</dd>
+              <dt>Serwer</dt><dd>${s.mail.host}${s.mail.hostFromPreset ? html` <span class="muted" style="font-weight:400">(dobrany po adresie)</span>` : ''}</dd>
               <dt>Konto</dt><dd>${s.mail.user}</dd>
-              <dt>Foldery</dt><dd>${s.mail.folders.join(', ')}</dd>
+              <dt>Foldery</dt><dd>${s.mail.folders.join(', ')}${s.mail.folderProblems?.length ? html`<br><span style="color:var(--danger);font-weight:400">Nie udało się odczytać: ${s.mail.folderProblems.join(', ')}</span>` : ''}</dd>
               <dt>Sprawdzanie</dt><dd>${s.mail.intervalMinutes ? `co ${s.mail.intervalMinutes} min` : 'tylko ręcznie'}</dd>
               ${s.mail.trusted.length ? html`<dt>Zaufane domeny</dt><dd>${s.mail.trusted.join(', ')}</dd>` : ''}
             </dl>
@@ -734,12 +736,20 @@ export async function viewSettings(main) {
             ${s.syncLog.length ? html`
               <div class="lbl" style="margin-top:20px">Ostatnie sprawdzenia</div>
               <div class="list" style="gap:6px">${s.syncLog.map((l) => html`<div style="font-size:14px;display:flex;gap:10px"><span class="muted" style="min-width:110px">${ago(l.started_at)}</span>${l.error ? html`<span style="color:var(--danger)">${l.error}</span>` : html`<span>${l.finished_at ? `nowych: ${l.new_count}` : 'w toku…'}</span>`}</div>`)}</div>` : ''}`
-          : html`<div class="notice warn">${icon('mail')}<div>Skrzynka nie jest połączona. W Railway ustaw zmienne <b>IMAP_HOST</b>, <b>IMAP_USER</b> i <b>IMAP_PASSWORD</b> (szczegóły w README). Do tego czasu możesz <a href="#/dodaj" style="text-decoration:underline">dodawać materiały ręcznie</a>.</div></div>`}
+          : html`<div class="notice warn">${icon('mail')}<div>Skrzynka nie jest połączona. W Railway brakuje zmiennych: <b>${(s.mail.missing || []).join(', ')}</b>. Dla poczty o2: IMAP_HOST = poczta.o2.pl, IMAP_USER = pełny adres, IMAP_PASSWORD = hasło (przy logowaniu dwustopniowym hasło do programu pocztowego). W poczcie o2 włącz też dostęp IMAP (Ustawienia → Opcje → IMAP/POP). Do tego czasu możesz <a href="#/dodaj" style="text-decoration:underline">dodawać materiały ręcznie</a>.</div></div>`}
       </div>
 
       <div class="section-head section"><h2>Nadawcy</h2></div>
       <div class="card pad" id="senders-card">
         <p class="muted" style="margin:0;font-size:14.5px">Skrzynka jest prywatna, więc aplikacja uczy się, kto przysyła materiały do nauki (prowadzący, starosta roku, dziekanat). Maile od nich zawsze trafiają do materiałów. Nadawców z listy „pomijani” AI nie czyta.</p>
+        <form id="teachers" style="margin-top:14px">
+          <label class="lbl" for="teacher-names" style="margin-top:0">Prowadzący (imiona lub nazwiska, po przecinku)</label>
+          <div style="display:flex;gap:8px;flex-wrap:wrap">
+            <input class="field" id="teacher-names" name="names" value="${(s.mail.teacherNames || []).join(', ')}" placeholder="np. Rafał Nowak, Agnieszka" style="flex:1 1 240px">
+            <button class="btn" type="submit">${icon('check', 'sm')}Zapisz</button>
+          </div>
+          <p class="muted" style="font-size:13px;margin:6px 0 0">Maile od tych osób trafią do materiałów, a ich quizy do zakładki Quizy.</p>
+        </form>
         <div class="senders" id="senders"></div>
         <form id="add-sender" style="display:flex;gap:8px;margin-top:14px;flex-wrap:wrap">
           <input class="field" type="email" name="addr" placeholder="adres@nadawcy.pl" required style="flex:1 1 220px" aria-label="Adres nadawcy">
@@ -802,6 +812,17 @@ export async function viewSettings(main) {
     );
   };
   renderSenders();
+  main.querySelector('#teachers').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    try {
+      const r = await api('/settings/teacher-names', { method: 'POST', body: { names: e.currentTarget.elements.names.value } });
+      e.currentTarget.elements.names.value = r.names.join(', ');
+      toast(r.moved ? `Zapisano — ${pl(r.moved, 'mail przeniesiony', 'maile przeniesione', 'maili przeniesionych')} do materiałów` : 'Zapisano listę prowadzących');
+      refreshCounts();
+    } catch (err) {
+      toastError(err);
+    }
+  });
   main.querySelector('#add-sender').addEventListener('submit', async (e) => {
     e.preventDefault();
     const input = e.currentTarget.elements.addr;
