@@ -8,8 +8,9 @@ import path from 'node:path';
 process.env.DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'studia-test-'));
 process.env.UNIVERSITY_DOMAINS = 'uczelnia.edu.pl';
 
-const { fold, ftsQuery } = await import('../src/db.js');
-const { scoreMessage } = await import('../src/mail/spam.js');
+const { db, fold, ftsQuery, setSender, senderTrust } = await import('../src/db.js');
+const { scoreMessage, looksStudyRelated } = await import('../src/mail/spam.js');
+const { externalQuizzes, setArtifactStatus, newExternalQuizCount } = await import('../src/external-quizzes.js');
 const { classifyUrl, extractLinks } = await import('../src/mail/links.js');
 const { fileType, extractAttachmentText } = await import('../src/extract.js');
 
@@ -80,4 +81,58 @@ test('tekst z plików demo (PDF, DOCX, PPTX)', async (t) => {
   assert.match(docx.text, /Esej/);
   const pptx = await extractAttachmentText(fs.readFileSync(new URL('struktura-spoleczna.pptx', dir)), 's.pptx', '');
   assert.match(pptx.text, /Slajd 1/);
+});
+
+test('prywatna skrzynka: nadawca oznaczony jako materiały i pomijany', () => {
+  setSender('wykladowca@gmail.com', { name: 'Dr X', trust: 'study' });
+  const r1 = scoreMessage({ headers: new Map(), fromAddr: 'wykladowca@gmail.com', fromName: 'Dr X', subject: 'Notatki', text: 'Proszę przeczytać.' });
+  assert.equal(r1.verdict, 'study');
+  setSender('sklep@example.com', { trust: 'ignore' });
+  const r2 = scoreMessage({ headers: new Map(), fromAddr: 'sklep@example.com', fromName: 'Sklep', subject: 'Zamówienie', text: 'Dziękujemy.' });
+  assert.equal(r2.ignored, true);
+  // automatyczne rozpoznanie nie nadpisuje decyzji użytkowniczki
+  setSender('sklep@example.com', { trust: 'study', source: 'auto' });
+  assert.equal(senderTrust('sklep@example.com'), 'ignore');
+});
+
+test('looksStudyRelated rozpoznaje słowa ze studiów', () => {
+  assert.equal(looksStudyRelated('Kolokwium z metodologii', ''), true);
+  assert.equal(looksStudyRelated('Promocja -50%', 'Tylko dziś!'), false);
+});
+
+test('quiz z artefaktu HTML: treść pytań wyciągnięta ze skryptu', async () => {
+  const buf = fs.readFileSync(new URL('../demo/assets/quiz-metodologia-rafal.html', import.meta.url));
+  const r = await extractAttachmentText(buf, 'quiz.html', 'text/html');
+  assert.match(r.text, /Czym jest próba losowa prosta\?/);
+  assert.match(r.text, /dobór kwotowy|Dobór kwotowy/);
+});
+
+test('quizy od prowadzących: wykrywanie, odhaczanie i „to nie quiz”', () => {
+  const ins = db.prepare("INSERT INTO messages(message_id, from_name, from_addr, subject, date, verdict, kind) VALUES (?, ?, ?, ?, datetime('now'), ?, ?)");
+  const quiz = Number(ins.run('<q1@x>', 'Rafał Nowak', 'rafal@gmail.com', 'Quiz po zajęciach 6', 'study', 'material').lastInsertRowid);
+  db.prepare("INSERT INTO attachments(message_id, filename, content_type, size) VALUES (?, 'quiz.html', 'text/html', 100)").run(quiz);
+  // kolejny artefakt od tego samego nadawcy, bez słowa „quiz” w temacie
+  const next = Number(ins.run('<q2@x>', 'Rafał Nowak', 'rafal@gmail.com', 'Powtórka po zajęciach 7', 'study', 'material').lastInsertRowid);
+  db.prepare("INSERT INTO links(message_id, url, kind, label) VALUES (?, 'https://claude.ai/public/artifacts/abc', 'artifact', 'Artefakt')").run(next);
+  // zwykły materiał z linkiem do formularza zapisów — to nie quiz
+  const form = Number(ins.run('<f1@x>', 'Kasia', 'kasia@gmail.com', 'Zapisy na seminaria', 'study', 'announcement').lastInsertRowid);
+  db.prepare("INSERT INTO links(message_id, url, kind, label) VALUES (?, 'https://forms.gle/xyz', 'gform', 'Formularz')").run(form);
+  // spam z załącznikiem HTML — pomijany
+  const spam = Number(ins.run('<s1@x>', 'Bank', 'bank@phish.xyz', 'Quiz z nagrodami', 'spam', null).lastInsertRowid);
+  db.prepare("INSERT INTO attachments(message_id, filename, content_type, size) VALUES (?, 'x.html', 'text/html', 100)").run(spam);
+
+  db.prepare("UPDATE messages SET kind = 'quiz' WHERE id = ?").run(quiz);
+  let list = externalQuizzes();
+  assert.deepEqual(list.map((q) => q.message_id).sort(), [quiz, next].sort());
+  assert.equal(newExternalQuizCount(), 2);
+
+  const key = list.find((q) => q.message_id === quiz).items[0].key;
+  assert.equal(setArtifactStatus(key, { done: true }), true);
+  assert.equal(newExternalQuizCount(), 1);
+  assert.equal(setArtifactStatus('zly-klucz', { done: true }), false);
+
+  db.prepare('UPDATE messages SET quiz_flag = 0 WHERE id = ?').run(next);
+  db.prepare('UPDATE messages SET quiz_flag = 1 WHERE id = ?').run(form);
+  list = externalQuizzes();
+  assert.deepEqual(list.map((q) => q.message_id).sort(), [quiz, form].sort());
 });

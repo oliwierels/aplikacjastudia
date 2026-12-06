@@ -4,6 +4,7 @@ import {
 } from './ui.js';
 import { refreshCounts, applyPrefs } from './app.js';
 import { quizDialog } from './views.js';
+import { startChat } from './assistant.js';
 
 function youtubeId(url) {
   try {
@@ -51,7 +52,7 @@ function linkCard(l) {
 }
 
 // ---------- Podgląd załącznika (pełny ekran) ----------
-async function openViewer(a) {
+export async function openViewer(a) {
   const v = document.createElement('div');
   v.className = 'viewer';
   const rawUrl = `/api/attachments/${a.id}/raw`;
@@ -146,7 +147,7 @@ export async function viewReader(main, id) {
         <div class="toolbar">
           <button class="btn sm ${m.starred ? 'on' : ''}" id="star" title="Ulubione">${icon('star', 'sm')}<span class="label-hide">${m.starred ? 'W ulubionych' : 'Ulubione'}</span></button>
           <button class="btn sm primary" id="make-quiz">${icon('sparkles', 'sm')}Zrób quiz</button>
-          <button class="btn sm" id="ask-jump">${icon('quiz', 'sm')}<span class="label-hide">Zapytaj AI</span></button>
+          <button class="btn sm" id="ask-jump">${icon('chat', 'sm')}<span class="label-hide">Zapytaj AI</span></button>
           <span class="spacer"></span>
           <button class="btn icon sm ghost" id="font" title="Wielkość tekstu">${icon('text')}</button>
           <button class="btn icon sm ghost" id="theme" title="Motyw">${icon(document.documentElement.dataset.theme === 'dark' ? 'sun' : 'moon')}</button>
@@ -155,6 +156,7 @@ export async function viewReader(main, id) {
 
         ${filtered ? html`<div class="notice warn" style="margin-bottom:24px">${icon('shield')}<div><strong>Ten mail został odfiltrowany.</strong> ${m.verdict_reason || ''}${m.spam_reasons?.length ? html`<br><span class="muted">${m.spam_reasons.join(' · ')}</span>` : ''}<div class="btn-row" style="margin-top:10px"><button class="btn sm primary" data-verdict="study">To jest materiał</button><button class="btn sm" data-verdict="other">To zwykły mail</button></div></div></div>` : ''}
 
+        ${m.is_teacher_quiz ? html`<a class="notice" href="#/quizy" style="margin-bottom:20px;align-items:center"><span style="font-size:22px">🎯</span><div><strong>Quiz od prowadzącego.</strong> Jest w zakładce <u>Quizy</u> — tam rozwiążesz go i odhaczysz jako zrobiony.</div></a>` : ''}
         ${aiBusy ? html`<div class="summary-box"><div class="label">${icon('sparkles', 'sm')}W skrócie</div><p class="muted" style="display:flex;gap:10px;align-items:center"><span class="spinner"></span>AI czyta ten materiał…</p></div>` : ''}
         ${!aiBusy && m.summary && m.ai_status === 'done' ? html`
           <div class="summary-box">
@@ -263,6 +265,9 @@ export async function viewReader(main, id) {
   });
   main.querySelector('#more').addEventListener('click', (e) => {
     popupMenu(e.currentTarget, [
+      { label: 'Ucz się z asystentem', icon: 'chat', action: () => startChat({ mode: 'learn', courseId: m.course?.id || null, text: `Naucz mnie tego, co jest w materiale „${m.title || m.subject}” [[M${id}]]. Zacznij od najważniejszego.` }) },
+      { label: 'Przepytaj mnie z tego', icon: 'target', action: () => startChat({ mode: 'exam', courseId: m.course?.id || null, text: `Przepytaj mnie z materiału „${m.title || m.subject}” [[M${id}]].` }) },
+      '-',
       { label: 'Zmień przedmiot', icon: 'grid', action: () => changeCourse(m) },
       { label: 'Oznacz jako nieprzeczytane', icon: 'eye', action: async () => {
         await api(`/messages/${id}`, { method: 'PATCH', body: { read: false } });
@@ -274,6 +279,12 @@ export async function viewReader(main, id) {
       ...(m.verdict !== 'other' ? [{ label: 'To nie dotyczy studiów', icon: 'inbox', action: () => setVerdict('other') }] : []),
       ...(m.verdict !== 'spam' ? [{ label: 'To spam', icon: 'shield', action: () => setVerdict('spam') }] : []),
       ...(m.ai_status !== 'disabled' ? [{ label: 'Przeczytaj ponownie przez AI', icon: 'refresh', action: reprocess }] : []),
+      '-',
+      m.is_teacher_quiz
+        ? { label: 'To nie jest quiz od prowadzącego', icon: 'x', action: () => setQuizFlag(false) }
+        : { label: 'To jest quiz od prowadzącego', icon: 'target', action: () => setQuizFlag(true) },
+      ...(m.from_addr && m.sender_trust !== 'study' ? [{ label: 'Ten nadawca wysyła materiały', icon: 'book', action: () => setSender('study') }] : []),
+      ...(m.from_addr && m.sender_trust !== 'ignore' ? [{ label: 'Pomijaj tego nadawcę', icon: 'shield', action: () => setSender('ignore') }] : []),
       '-',
       { label: 'Usuń z aplikacji', icon: 'trash', danger: true, action: async () => {
         if (await confirmBox('Usunąć ten materiał?', 'Zniknie z aplikacji razem z quizami (w skrzynce pocztowej zostanie).', { ok: 'Usuń', danger: true })) {
@@ -292,6 +303,32 @@ export async function viewReader(main, id) {
     try {
       await api(`/messages/${id}`, { method: 'PATCH', body: { verdict: v } });
       toast({ study: 'Przeniesiono do materiałów', other: 'Przeniesiono do innych maili', spam: 'Oznaczono jako spam' }[v]);
+      refreshCounts();
+      window.dispatchEvent(new HashChangeEvent('hashchange'));
+    } catch (err) {
+      toastError(err);
+    }
+  }
+  async function setQuizFlag(v) {
+    try {
+      await api(`/messages/${id}`, { method: 'PATCH', body: { quiz_flag: v } });
+      toast(v ? 'Dodano do zakładki Quizy 🎯' : 'Usunięto z zakładki Quizy');
+      refreshCounts();
+      window.dispatchEvent(new HashChangeEvent('hashchange'));
+    } catch (err) {
+      toastError(err);
+    }
+  }
+  async function setSender(trust) {
+    try {
+      await api('/senders', { method: 'POST', body: { addr: m.from_addr, name: m.from_name, trust } });
+      if (trust === 'study') {
+        if (m.verdict !== 'study') await api(`/messages/${id}`, { method: 'PATCH', body: { verdict: 'study' } });
+        toast(`Maile od ${m.from_name || m.from_addr} będą trafiać do materiałów`);
+      } else {
+        if (m.verdict === 'study') await api(`/messages/${id}`, { method: 'PATCH', body: { verdict: 'other' } });
+        toast(`Nowe maile od ${m.from_name || m.from_addr} będą pomijane`);
+      }
       refreshCounts();
       window.dispatchEvent(new HashChangeEvent('hashchange'));
     } catch (err) {

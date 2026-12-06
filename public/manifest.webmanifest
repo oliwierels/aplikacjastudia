@@ -1,7 +1,7 @@
 {
   "name": "Studia",
   "short_name": "Studia",
-  "description": "Materiały ze studiów: poczta uczelniana uporządkowana, quizy i fiszki.",
+  "description": "Materiały ze studiów z poczty: asystent nauki, quizy od prowadzących i fiszki.",
   "lang": "pl",
   "start_url": "/",
   "display": "standalone",

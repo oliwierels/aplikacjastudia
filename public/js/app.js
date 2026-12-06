@@ -2,6 +2,7 @@ import { api, html, icon, raw, ago, toast, toastError, popupMenu } from './ui.js
 import * as V from './views.js';
 import { viewReader } from './reader.js';
 import { viewQuizzes, viewQuiz, viewFlashcards } from './study.js';
+import { viewAssistant, viewChat } from './assistant.js';
 
 const app = document.getElementById('app');
 const state = { me: null, status: null, cleanup: null, pollTimer: null };
@@ -67,7 +68,8 @@ const NAV = [
   { href: '#/przedmioty', label: 'Przedmioty', icon: 'grid', match: /^\/(przedmioty|p\/)/ },
   { href: '#/terminy', label: 'Terminy', icon: 'calendar', match: /^\/terminy/, badge: 'deadlines' },
   { section: 'Nauka' },
-  { href: '#/quizy', label: 'Quizy', icon: 'quiz', match: /^\/(quizy|quiz\/)/ },
+  { href: '#/asystent', label: 'Asystent nauki', icon: 'chat', match: /^\/asystent/, accent: true },
+  { href: '#/quizy', label: 'Quizy', icon: 'quiz', match: /^\/(quizy|quiz\/)/, badge: 'quizzes' },
   { href: '#/fiszki', label: 'Fiszki', icon: 'cards', match: /^\/fiszki/, badge: 'flashcards' },
   { section: 'Poczta' },
   { href: '#/ulubione', label: 'Ulubione', icon: 'star', match: /^\/ulubione/ },
@@ -86,7 +88,7 @@ function renderShell() {
           ${NAV.map((n) =>
             n.section
               ? html`<div class="nav-label">${n.section}</div>`
-              : html`<a class="nav-item" href="${n.href}" data-match="${n.match.source}">${icon(n.icon)}<span>${n.label}</span>${
+              : html`<a class="nav-item ${n.accent ? 'accent' : ''}" href="${n.href}" data-match="${n.match.source}">${icon(n.icon)}<span>${n.label}</span>${
                   n.badge ? html`<span class="badge hidden" data-badge="${n.badge}"></span>` : ''
                 }</a>`,
           )}
@@ -97,13 +99,14 @@ function renderShell() {
       <nav class="tabbar" id="tabbar">
         <a href="#/" data-match="^\\/?$">${icon('home')}<span>Pulpit</span></a>
         <a href="#/materialy" data-match="^\\/(materialy|m\\/)">${icon('book')}<span>Materiały</span><span class="badge hidden" data-badge="unread"></span></a>
-        <a href="#/przedmioty" data-match="^\\/(przedmioty|p\\/)">${icon('grid')}<span>Przedmioty</span></a>
-        <a href="#/quizy" data-match="^\\/(quizy|quiz\\/|fiszki)">${icon('sparkles')}<span>Nauka</span><span class="badge hidden" data-badge="flashcards"></span></a>
-        <button type="button" id="more-btn" data-match="^\\/(terminy|inne|odfiltrowane|dodaj|ustawienia|ulubione)">${icon('more')}<span>Więcej</span></button>
+        <a href="#/asystent" class="tab-ai" data-match="^\\/asystent">${icon('chat')}<span>Asystent</span></a>
+        <a href="#/quizy" data-match="^\\/(quizy|quiz\\/|fiszki)">${icon('quiz')}<span>Quizy</span><span class="badge hidden" data-badge="quizzes"></span></a>
+        <button type="button" id="more-btn" data-match="^\\/(terminy|inne|odfiltrowane|dodaj|ustawienia|ulubione|przedmioty|p\\/)">${icon('more')}<span>Więcej</span></button>
       </nav>
     </div>`);
   document.getElementById('more-btn').addEventListener('click', (e) => {
     popupMenu(e.currentTarget, [
+      { label: 'Przedmioty', icon: 'grid', action: () => (location.hash = '#/przedmioty') },
       { label: 'Terminy', icon: 'calendar', action: () => (location.hash = '#/terminy') },
       { label: 'Fiszki', icon: 'cards', action: () => (location.hash = '#/fiszki') },
       { label: 'Ulubione', icon: 'star', action: () => (location.hash = '#/ulubione') },
@@ -133,6 +136,7 @@ export function applyCounts(d) {
   if (!d) return;
   setBadge('unread', d.counts?.unread || 0);
   setBadge('flashcards', d.flashcardsDue || 0);
+  setBadge('quizzes', d.externalQuizzesNew || 0);
   const soon = (d.deadlines || []).filter((x) => {
     const diff = (new Date(x.due_date) - new Date()) / 86400000;
     return diff < 3;
@@ -230,7 +234,9 @@ const ROUTES = [
   [/^\/przedmioty$/, V.viewCourses],
   [/^\/p\/(\d+)$/, (m, p, q) => V.viewCourse(m, Number(p[1]), q)],
   [/^\/terminy$/, V.viewDeadlines],
-  [/^\/quizy$/, viewQuizzes],
+  [/^\/quizy$/, (m, p, q) => viewQuizzes(m, q)],
+  [/^\/asystent$/, (m, p, q) => viewAssistant(m, q)],
+  [/^\/asystent\/(\d+)$/, (m, p) => viewChat(m, Number(p[1]))],
   [/^\/quiz\/(\d+)$/, (m, p) => viewQuiz(m, Number(p[1]))],
   [/^\/fiszki$/, (m) => viewFlashcards(m, null)],
   [/^\/fiszki\/(\d+)$/, (m, p) => viewFlashcards(m, Number(p[1]))],

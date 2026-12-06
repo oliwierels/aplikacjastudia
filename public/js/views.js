@@ -3,6 +3,7 @@ import {
   modal, confirmBox, KIND_LABEL, coursePill, debounce, fmtSize,
 } from './ui.js';
 import { refreshCounts, syncNowClick, applyPrefs, currentUser } from './app.js';
+import { startChat, MODES } from './assistant.js';
 
 // ---------- Wspólne komponenty ----------
 
@@ -128,6 +129,18 @@ export async function viewDashboard(main) {
           <a class="card stat" href="#/quizy"><span class="ico">${icon('flame')}</span><span class="num">${d.quiz.attempts ? `${Math.round((d.quiz.avg || 0) * 100)}%` : '—'}</span><span class="lbl">${d.quiz.attempts ? `średnio w ${pl(d.quiz.attempts, 'quizie', 'quizach', 'quizach')} (30 dni)` : 'zrób pierwszy quiz'}</span></a>
         </div>
 
+        <div class="section ${d.externalQuizzes?.length ? 'two-col' : ''}">
+          ${aiCard(d)}
+          ${d.externalQuizzes?.length ? html`
+            <div>
+              <div class="section-head"><h2>Quizy od prowadzących</h2><a href="#/quizy">${d.externalQuizzesNew ? `${d.externalQuizzesNew} do zrobienia →` : 'Wszystkie →'}</a></div>
+              <div class="list">${d.externalQuizzes.map((q) => {
+                const todo = q.items.some((i) => !i.done_at);
+                return html`<a class="card xq-mini" href="#/quizy"><span class="xq-ico">${todo ? '🎯' : '✅'}</span><span class="body"><h3>${q.title}</h3><p>${q.from_name || q.from_addr} · ${relDay(String(q.date).slice(0, 10))}</p></span>${todo ? html`<span class="badge">Nowy</span>` : ''}</a>`;
+              })}</div>
+            </div>` : ''}
+        </div>
+
         ${d.continueReading.length ? html`
           <div class="section">
             <div class="section-head"><h2>Kontynuuj czytanie</h2></div>
@@ -155,6 +168,7 @@ export async function viewDashboard(main) {
       </div>`);
     bindSearch(main);
     bindDeadlineChecks(main);
+    bindAiCard(main);
     main.querySelector('[data-sync]')?.addEventListener('click', syncNowClick);
   };
   await render();
@@ -163,9 +177,54 @@ export async function viewDashboard(main) {
   return () => window.removeEventListener('data:changed', onChange);
 }
 
+function aiCard(d) {
+  if (!d.aiEnabled) {
+    return html`<div class="card ai-card"><div class="ask-head"><span class="ai-ico">${icon('sparkles')}</span><div><h3>Asystent nauki</h3><p>Włączy się po dodaniu klucza ANTHROPIC_API_KEY w Railway.</p></div></div></div>`;
+  }
+  return html`
+    <div class="card ai-card">
+      <div class="ask-head"><span class="ai-ico">${icon('sparkles')}</span><div><h3>Asystent nauki</h3><p>Zna wszystkie Twoje materiały. Zapytaj, ucz się albo daj się przepytać.</p></div></div>
+      <form class="composer" data-ai-ask>
+        <textarea class="field" name="q" rows="1" placeholder="Zapytaj o cokolwiek z materiałów…" aria-label="Pytanie do asystenta"></textarea>
+        <button class="btn primary send" type="submit" title="Zapytaj">${icon('send')}</button>
+      </form>
+      <div class="chips">
+        <button type="button" class="chip" data-ai-mode="exam" data-ai-text="Przepytaj mnie przed najbliższym kolokwium">${MODES.exam.emoji} Przepytaj mnie</button>
+        <button type="button" class="chip" data-ai-mode="learn" data-ai-text="Wytłumacz mi najważniejsze tematy z ostatnich zajęć">${MODES.learn.emoji} Ucz mnie</button>
+        <button type="button" class="chip" data-ai-mode="ask" data-ai-text="Co mam do zrobienia w tym tygodniu?">📅 Co w tym tygodniu?</button>
+      </div>
+      ${d.chats?.length ? html`
+        <div class="recent-chats">
+          ${d.chats.map((c) => html`<a href="#/asystent/${c.id}"><span>${MODES[c.mode]?.emoji || '💬'}</span><span>${c.title}</span><span class="muted" style="font-size:12.5px">${ago(c.updated_at)}</span></a>`)}
+          <a href="#/asystent" style="color:var(--accent);font-weight:550"><span>→</span><span>Wszystkie rozmowy</span></a>
+        </div>` : ''}
+    </div>`;
+}
+
+function bindAiCard(main) {
+  const form = main.querySelector('[data-ai-ask]');
+  if (!form) return;
+  const ta = form.querySelector('textarea');
+  form.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const text = ta.value.trim();
+    if (!text) return ta.focus();
+    startChat({ mode: 'ask', text });
+  });
+  ta.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+      e.preventDefault();
+      form.requestSubmit();
+    }
+  });
+  main.querySelectorAll('[data-ai-mode]').forEach((b) =>
+    b.addEventListener('click', () => startChat({ mode: b.dataset.aiMode, text: b.dataset.aiText })),
+  );
+}
+
 function setupNotice(d) {
   const items = [];
-  if (!d.mailConfigured) items.push('połącz skrzynkę uczelnianą (zmienne IMAP_… w Railway)');
+  if (!d.mailConfigured) items.push('połącz skrzynkę pocztową (zmienne IMAP_… w Railway)');
   if (!d.aiEnabled) items.push('dodaj klucz ANTHROPIC_API_KEY, żeby włączyć streszczenia, porządkowanie i quizy');
   return html`<div class="notice warn" style="margin-top:22px">${icon('settings')}<div><strong>Prawie gotowe.</strong> Żeby wszystko działało: ${items.join('; ')}. Szczegóły w <a href="#/ustawienia" style="text-decoration:underline">Ustawieniach</a>.</div></div>`;
 }
@@ -350,7 +409,10 @@ export async function viewCourse(main, id, query) {
           <div class="muted">${pl(stats.materials || 0, 'materiał', 'materiały', 'materiałów')}${stats.unread ? ` · ${stats.unread} nowe` : ''}${stats.upcoming ? ` · ${pl(stats.upcoming, 'nadchodzący termin', 'nadchodzące terminy', 'nadchodzących terminów')}` : ''}</div>
         </div>
         <div class="btn-row">
-          <button class="btn primary" id="course-quiz">${icon('sparkles', 'sm')}Quiz z całego przedmiotu</button>
+          ${currentUser()?.aiEnabled !== false ? html`
+            <button class="btn primary" id="course-exam">${icon('target', 'sm')}Przepytaj mnie</button>
+            <button class="btn" id="course-learn">${icon('chat', 'sm')}Ucz się z asystentem</button>` : ''}
+          <button class="btn" id="course-quiz">${icon('sparkles', 'sm')}Quiz z przedmiotu</button>
           <button class="btn icon" id="course-edit" title="Edytuj przedmiot">${icon('edit')}</button>
         </div>
       </div>
@@ -381,6 +443,8 @@ export async function viewCourse(main, id, query) {
 
   main.querySelector('#course-quiz').addEventListener('click', () => quizDialog({ endpoint: `/courses/${id}/quiz`, defaultQuestions: 15, title: `Quiz: ${c.name}` }));
   main.querySelector('#course-edit').addEventListener('click', () => editCourse(c, others));
+  main.querySelector('#course-exam')?.addEventListener('click', () => startChat({ mode: 'exam', courseId: id, text: `Przepytaj mnie z przedmiotu ${c.name}.` }));
+  main.querySelector('#course-learn')?.addEventListener('click', () => (location.hash = `#/asystent?tryb=learn&przedmiot=${id}`));
 }
 
 function quizRowSimple(q) {
@@ -639,11 +703,11 @@ export async function viewAdd(main) {
 // ---------- Ustawienia ----------
 
 export async function viewSettings(main) {
-  const s = await api('/settings');
+  const [s, senders] = await Promise.all([api('/settings'), api('/senders').catch(() => [])]);
   const theme = document.documentElement.dataset.theme;
   const size = Number(localStorage.getItem('readSize')) || 19;
   const tokens = s.ai.usage.reduce((a, u) => ({ i: a.i + (u.input_tokens || 0), o: a.o + (u.output_tokens || 0), n: a.n + u.calls }), { i: 0, o: 0, n: 0 });
-  const KIND = { analysis: 'porządkowanie maili', quiz: 'quizy', ask: 'pytania' };
+  const KIND = { analysis: 'porządkowanie maili', quiz: 'quizy', ask: 'pytania', tutor: 'asystent nauki' };
   main.innerHTML = String(html`
     <div class="page narrow">
       ${topbar('Ustawienia', '', { search: false })}
@@ -664,13 +728,23 @@ export async function viewSettings(main) {
               <dt>Konto</dt><dd>${s.mail.user}</dd>
               <dt>Foldery</dt><dd>${s.mail.folders.join(', ')}</dd>
               <dt>Sprawdzanie</dt><dd>${s.mail.intervalMinutes ? `co ${s.mail.intervalMinutes} min` : 'tylko ręcznie'}</dd>
-              <dt>Zaufane domeny</dt><dd>${s.mail.trusted.length ? s.mail.trusted.join(', ') : html`<span class="muted">brak (ustaw UNIVERSITY_DOMAINS)</span>`}</dd>
+              ${s.mail.trusted.length ? html`<dt>Zaufane domeny</dt><dd>${s.mail.trusted.join(', ')}</dd>` : ''}
             </dl>
             <div class="btn-row" style="margin-top:16px"><button class="btn primary" id="sync">${icon('refresh', 'sm')}Sprawdź pocztę teraz</button></div>
             ${s.syncLog.length ? html`
               <div class="lbl" style="margin-top:20px">Ostatnie sprawdzenia</div>
               <div class="list" style="gap:6px">${s.syncLog.map((l) => html`<div style="font-size:14px;display:flex;gap:10px"><span class="muted" style="min-width:110px">${ago(l.started_at)}</span>${l.error ? html`<span style="color:var(--danger)">${l.error}</span>` : html`<span>${l.finished_at ? `nowych: ${l.new_count}` : 'w toku…'}</span>`}</div>`)}</div>` : ''}`
           : html`<div class="notice warn">${icon('mail')}<div>Skrzynka nie jest połączona. W Railway ustaw zmienne <b>IMAP_HOST</b>, <b>IMAP_USER</b> i <b>IMAP_PASSWORD</b> (szczegóły w README). Do tego czasu możesz <a href="#/dodaj" style="text-decoration:underline">dodawać materiały ręcznie</a>.</div></div>`}
+      </div>
+
+      <div class="section-head section"><h2>Nadawcy</h2></div>
+      <div class="card pad" id="senders-card">
+        <p class="muted" style="margin:0;font-size:14.5px">Skrzynka jest prywatna, więc aplikacja uczy się, kto przysyła materiały do nauki (prowadzący, starosta roku, dziekanat). Maile od nich zawsze trafiają do materiałów. Nadawców z listy „pomijani” AI nie czyta.</p>
+        <div class="senders" id="senders"></div>
+        <form id="add-sender" style="display:flex;gap:8px;margin-top:14px;flex-wrap:wrap">
+          <input class="field" type="email" name="addr" placeholder="adres@nadawcy.pl" required style="flex:1 1 220px" aria-label="Adres nadawcy">
+          <button class="btn" type="submit">${icon('plus', 'sm')}Dodaj jako nadawcę materiałów</button>
+        </form>
       </div>
 
       <div class="section-head section"><h2>Sztuczna inteligencja</h2></div>
@@ -703,6 +777,49 @@ export async function viewSettings(main) {
     main.querySelectorAll('[data-s]').forEach((x) => x.classList.toggle('active', x === b));
   }));
   main.querySelector('#sync')?.addEventListener('click', syncNowClick);
+
+  const list = senders.slice();
+  const renderSenders = () => {
+    const box = main.querySelector('#senders');
+    if (!list.length) {
+      box.innerHTML = String(html`<p class="muted" style="font-size:14px;margin:4px 0 0">Jeszcze nikogo — lista uzupełni się sama, gdy AI rozpozna pierwsze materiały.</p>`);
+      return;
+    }
+    box.innerHTML = String(html`${list.map(
+      (x) => html`<div class="sender-row">
+        <span>${x.trust === 'study' ? '📚' : '🚫'}</span>
+        <span class="body"><b>${x.name || x.addr}</b>${x.name ? html`<small>${x.addr}</small>` : ''}<small>${x.trust === 'study' ? 'materiały' : 'pomijany'}${x.source === 'auto' ? ' · rozpoznany przez AI' : ''}${x.messages ? ` · ${pl(x.messages, 'mail', 'maile', 'maili')}` : ''}</small></span>
+        <button class="btn sm ghost icon" data-sender-rm="${x.addr}" title="Usuń z listy">${icon('x', 'sm')}</button>
+      </div>`,
+    )}`);
+    box.querySelectorAll('[data-sender-rm]').forEach((b) =>
+      b.addEventListener('click', async () => {
+        await api(`/senders/${encodeURIComponent(b.dataset.senderRm)}`, { method: 'DELETE' });
+        list.splice(list.findIndex((x) => x.addr === b.dataset.senderRm), 1);
+        renderSenders();
+        toast('Usunięto z listy');
+      }),
+    );
+  };
+  renderSenders();
+  main.querySelector('#add-sender').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const input = e.currentTarget.elements.addr;
+    const addr = input.value.trim().toLowerCase();
+    try {
+      await api('/senders', { method: 'POST', body: { addr, trust: 'study' } });
+      const i = list.findIndex((x) => x.addr === addr);
+      const row = { addr, name: null, trust: 'study', source: 'user', messages: 0 };
+      if (i >= 0) list[i] = { ...list[i], trust: 'study', source: 'user' };
+      else list.unshift(row);
+      input.value = '';
+      renderSenders();
+      toast('Dodano — nowe maile od tego nadawcy trafią do materiałów');
+    } catch (err) {
+      toastError(err);
+    }
+  });
+
   main.querySelector('#retry')?.addEventListener('click', async () => {
     const r = await api('/messages/reprocess-errors', { method: 'POST', body: {} });
     toast(`Ponawiam: ${r.count}`);

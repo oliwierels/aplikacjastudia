@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="pl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Quiz: dobór próby i metody badawcze</title>
+<style>
+  body{font-family:system-ui,sans-serif;background:#f4f1ea;color:#222;margin:0;padding:24px}
+  .box{max-width:620px;margin:0 auto;background:#fff;border-radius:16px;padding:24px;box-shadow:0 4px 20px #0001}
+  h1{font-size:22px;margin:0 0 4px} .muted{color:#777;font-size:14px}
+  .q{font-size:18px;margin:20px 0 12px;font-weight:600}
+  button.o{display:block;width:100%;text-align:left;padding:12px 14px;margin:8px 0;border:1px solid #ddd;border-radius:10px;background:#fff;font-size:16px;cursor:pointer}
+  button.o.ok{background:#e3f4ea;border-color:#2b8a3e} button.o.bad{background:#fde8e8;border-color:#c92a2a}
+  .why{margin-top:10px;font-size:15px;color:#444} #next{margin-top:16px;padding:10px 18px;border:0;border-radius:10px;background:#2f6f5e;color:#fff;font-size:16px}
+</style>
+</head>
+<body>
+<div class="box">
+  <h1>Quiz — Metodologia badań społecznych</h1>
+  <div class="muted">dr Rafał Nowak · zajęcia 6: dobór próby</div>
+  <div id="app"></div>
+</div>
+<script>
+const questions = [
+  { q: "Czym jest próba losowa prosta?", o: ["Każdy element populacji ma takie samo prawdopodobieństwo wylosowania", "Badacz wybiera osoby, które są najłatwiej dostępne", "Populację dzieli się na warstwy i losuje z każdej", "Respondenci polecają kolejnych respondentów"], a: 0, why: "W próbie losowej prostej każdy element populacji ma identyczną szansę trafienia do próby." },
+  { q: "Na czym polega dobór warstwowy?", o: ["Na losowaniu całych grup, np. szkół", "Na podziale populacji na jednorodne warstwy i losowaniu z każdej z nich", "Na wyborze ekspertów z danej dziedziny", "Na badaniu wszystkich elementów populacji"], a: 1, why: "Warstwy (np. płeć, wiek) są wewnętrznie jednorodne; losując z każdej, zwiększamy reprezentatywność." },
+  { q: "Która metoda doboru NIE jest losowa?", o: ["Dobór systematyczny", "Dobór warstwowy", "Dobór kwotowy", "Dobór grupowy (zespołowy)"], a: 2, why: "W doborze kwotowym ankieter sam wybiera osoby spełniające kwoty — to dobór nielosowy." },
+  { q: "Metoda kuli śnieżnej jest szczególnie przydatna, gdy…", o: ["populacja jest bardzo liczna i dobrze opisana", "badamy grupy trudno dostępne lub ukryte", "chcemy uzyskać próbę w pełni reprezentatywną", "mamy kompletny operat losowania"], a: 1, why: "Respondenci wskazują kolejne osoby — to sposób dotarcia do grup ukrytych, np. osób w kryzysie bezdomności." },
+  { q: "Czym jest operat losowania?", o: ["Wzorem na wielkość próby", "Wykazem elementów populacji, z którego losuje się próbę", "Raportem z badania pilotażowego", "Kwestionariuszem ankiety"], a: 1, why: "Operat to lista (np. rejestr studentów), z której faktycznie losujemy jednostki." }
+];
+let i = 0, score = 0;
+const app = document.getElementById('app');
+function show() {
+  if (i >= questions.length) {
+    app.innerHTML = '<p class="q">Wynik: ' + score + ' / ' + questions.length + '</p><p class="why">Dziękuję! Na kolokwium będą podobne pytania.</p>';
+    return;
+  }
+  const x = questions[i];
+  app.innerHTML = '<p class="q">' + (i + 1) + '. ' + x.q + '</p>' + x.o.map((o, k) => '<button class="o" data-k="' + k + '">' + o + '</button>').join('');
+  app.querySelectorAll('.o').forEach((b) => b.onclick = () => {
+    const k = Number(b.dataset.k);
+    if (k === x.a) score++;
+    app.querySelectorAll('.o').forEach((c, j) => { c.disabled = true; if (j === x.a) c.classList.add('ok'); else if (j === k) c.classList.add('bad'); });
+    app.insertAdjacentHTML('beforeend', '<p class="why">' + x.why + '</p><button id="next">Dalej</button>');
+    document.getElementById('next').onclick = () => { i++; show(); };
+  });
+}
+show();
+</script>
+</body>
+</html>

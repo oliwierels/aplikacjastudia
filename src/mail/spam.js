@@ -1,5 +1,5 @@
 import { config } from '../config.js';
-import { fold } from '../db.js';
+import { fold, senderTrust } from '../db.js';
 
 // Frazy typowe dla spamu i phishingu (porównywane bez polskich znaków).
 const SPAM_PHRASES = [
@@ -23,7 +23,19 @@ function senderMatches(addr, entries) {
 }
 
 export function isTrustedSender(addr) {
-  return senderMatches(addr, [...config.trustedDomains, ...config.trustedSenders]);
+  return senderMatches(addr, [...config.trustedDomains, ...config.trustedSenders]) || senderTrust(addr) === 'study';
+}
+
+// Słowa, po których poznać, że wysyłka masowa (np. lista roku w Grupach Google) dotyczy studiów.
+const STUDY_WORDS = [
+  'wyklad', 'zajeci', 'cwiczeni', 'kolokwi', 'egzamin', 'zaliczeni', 'semestr', 'sylabus', 'prowadzac',
+  'dziekanat', 'usos', 'student', 'uczelni', 'starost', 'seminari', 'konsultacj', 'quiz', 'material',
+  'prezentacj', 'praca zaliczeniowa', 'esej', 'referat', 'projekt', 'harmonogram', 'plan zajec',
+];
+
+export function looksStudyRelated(subject, text) {
+  const hay = fold(`${subject || ''}\n${(text || '').slice(0, 4000)}`);
+  return STUDY_WORDS.some((w) => hay.includes(w));
 }
 
 function header(headers, name) {
@@ -45,6 +57,9 @@ export function scoreMessage({ headers, fromAddr, fromName, subject, text }) {
   let score = 0;
   const reasons = [];
   const trusted = isTrustedSender(fromAddr);
+  if (senderTrust(fromAddr) === 'ignore') {
+    return { score: 0, reasons: ['Nadawca oznaczony jako niezwiązany ze studiami'], verdict: 'other', trusted: false, certain: true, ignored: true };
+  }
 
   const spamFlag = header(headers, 'x-spam-flag').trim().toLowerCase();
   if (spamFlag.startsWith('yes')) {
@@ -96,7 +111,7 @@ export function scoreMessage({ headers, fromAddr, fromName, subject, text }) {
     // Uczelnia: nie odfiltrowujemy regułami, ale podejrzane maile oznaczamy (phishing "z uczelni").
     return {
       score,
-      reasons: score >= 6 ? reasons : ['Nadawca z domeny uczelni'],
+      reasons: score >= 6 ? reasons : ['Znany nadawca materiałów ze studiów'],
       verdict: score >= 10 ? 'spam' : 'study',
       trusted: true,
       certain: score < 6,
@@ -110,6 +125,8 @@ export function scoreMessage({ headers, fromAddr, fromName, subject, text }) {
       verdict: 'newsletter',
       trusted: false,
       certain: false,
+      bulk: true,
+      studyHint: looksStudyRelated(subject, text),
     };
   }
   return { score, reasons, verdict: 'other', trusted: false, certain: false };

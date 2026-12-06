@@ -1,6 +1,6 @@
 // Kolejka w tle: każdy nowy mail przechodzi przez analizę AI (werdykt, przedmiot, streszczenie, terminy).
 import { aiConfigured, config } from './config.js';
-import { db, findOrCreateCourse, reindexMessage } from './db.js';
+import { db, findOrCreateCourse, reindexMessage, senderTrust, setSender } from './db.js';
 import { analyzeMessage } from './ai.js';
 
 let active = 0;
@@ -10,9 +10,14 @@ const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const TIME_RE = /^\d{2}:\d{2}$/;
 
 export function applyAnalysis(id, a) {
-  const msg = db.prepare('SELECT verdict_source, course_id FROM messages WHERE id = ?').get(id);
+  const msg = db.prepare('SELECT verdict_source, course_id, from_addr, from_name FROM messages WHERE id = ?').get(id);
   if (!msg) return;
   const userLocked = msg.verdict_source === 'user';
+  // Skrzynka prywatna (np. o2): zapamiętujemy nadawców materiałów, żeby kolejne maile
+  // od nich (np. quizy od prowadzącego) od razu trafiały we właściwe miejsce.
+  if (!userLocked && a.verdict === 'study' && msg.from_addr) {
+    setSender(msg.from_addr, { name: msg.from_name || null, trust: 'study', source: 'auto' });
+  }
   const courseId = a.course && a.verdict === 'study' ? findOrCreateCourse(a.course) : null;
 
   db.transaction(() => {
@@ -59,7 +64,7 @@ async function processOne(id) {
   const attachments = db.prepare('SELECT * FROM attachments WHERE message_id = ?').all(id);
   const courses = db.prepare('SELECT name FROM courses ORDER BY name').all().map((c) => c.name);
   try {
-    const analysis = await analyzeMessage(message, attachments, courses);
+    const analysis = await analyzeMessage(message, attachments, courses, { knownSender: senderTrust(message.from_addr) === 'study' });
     applyAnalysis(id, analysis);
   } catch (err) {
     console.error(`[ai] Analiza maila ${id} nie powiodła się:`, err?.message || err);
@@ -101,7 +106,8 @@ export function startProcessor() {
   db.prepare("UPDATE messages SET ai_status = 'pending' WHERE ai_status = 'working'").run();
   if (aiConfigured()) {
     // Maile zapisane wcześniej bez klucza AI też trafiają do analizy.
-    db.prepare("UPDATE messages SET ai_status = 'pending' WHERE ai_status = 'disabled' AND verdict != 'spam'").run();
+    db.prepare("UPDATE messages SET ai_status = 'pending' WHERE ai_status = 'disabled' AND verdict NOT IN ('spam', 'newsletter')").run();
+    db.prepare("UPDATE messages SET ai_status = 'skipped' WHERE ai_status = 'disabled'").run();
   }
   kickProcessor();
   // Co 10 minut ponawiamy błędy chwilowe (limity, brak sieci).

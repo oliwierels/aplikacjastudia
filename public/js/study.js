@@ -1,64 +1,206 @@
-import { api, html, raw, icon, fmtDate, pl, toast, toastError, confirmBox, coursePill } from './ui.js';
+import { api, html, raw, icon, fmtDate, relDay, pl, toast, toastError, confirmBox, coursePill, popupMenu, LINK_ICON } from './ui.js';
 import { refreshCounts } from './app.js';
 import { quizDialog } from './views.js';
+import { openViewer } from './reader.js';
+import { startChat } from './assistant.js';
 
 // ---------- Lista quizów ----------
-export async function viewQuizzes(main) {
-  const [quizzes, courses, cards] = await Promise.all([api('/quizzes'), api('/courses'), api('/flashcards')]);
-  main.innerHTML = String(html`
-    <div class="page">
-      <div class="topbar"><h1>Nauka<span class="sub">Quizy i fiszki z Twoich materiałów. Quiz zrobisz z każdego maila albo z całego przedmiotu.</span></h1></div>
+export async function viewQuizzes(main, query) {
+  const [external, quizzes, courses, cards] = await Promise.all([
+    api('/external-quizzes'),
+    api('/quizzes'),
+    api('/courses'),
+    api('/flashcards'),
+  ]);
+  let tab = query?.get('tab') === 'moje' ? 'moje' : 'prowadzacy';
+  const newCount = external.reduce((n, q) => n + q.items.filter((i) => !i.done_at).length, 0);
 
-      <div class="grid" style="margin-bottom:10px">
-        <a class="card pad" href="#/fiszki" style="display:flex;gap:16px;align-items:center">
-          <span style="font-size:38px">🃏</span>
-          <div style="flex:1"><h3 class="serif" style="font-size:20px">Fiszki do powtórki</h3><p class="muted" style="margin:4px 0 0">${cards.length ? `${pl(cards.length, 'karta czeka', 'karty czekają', 'kart czeka')} na dziś` : 'Na dziś wszystko powtórzone 🎉'}</p></div>
-          ${cards.length ? html`<span class="btn primary">${icon('play', 'sm')}Start</span>` : ''}
-        </a>
-        <div class="card pad">
-          <h3 class="serif" style="font-size:20px;margin-bottom:10px">Quiz z przedmiotu</h3>
-          ${courses.length
-            ? html`<div style="display:flex;gap:8px"><select class="field" id="qc">${courses.map((c) => html`<option value="${c.id}">${c.emoji} ${c.name}</option>`)}</select><button class="btn primary" id="qc-go">${icon('sparkles', 'sm')}Utwórz</button></div>`
-            : html`<p class="muted" style="margin:0">Przedmioty pojawią się, gdy AI uporządkuje maile.</p>`}
+  // Grupujemy po nadawcy: „Rafał Nowak — 3 quizy”.
+  const groups = [];
+  for (const q of external) {
+    const key = q.from_addr || q.from_name;
+    let g = groups.find((x) => x.key === key);
+    if (!g) groups.push((g = { key, name: q.from_name || q.from_addr, addr: q.from_addr, quizzes: [] }));
+    g.quizzes.push(q);
+  }
+
+  const initials = (n) => String(n || '?').replace(/^(dr hab\.|dr|prof\.|mgr|inż\.)\s+/gi, '').split(/\s+/).slice(0, 2).map((w) => w[0]).join('').toUpperCase();
+
+  const itemLabel = (it) => (it.type === 'html' ? 'Plik z quizem' : it.kind === 'artifact' ? 'Artefakt Claude' : it.label);
+  const xqCard = (q) => {
+    const allDone = q.items.length && q.items.every((i) => i.done_at);
+    return html`
+      <div class="card xq ${allDone ? 'done' : ''}" data-msg="${q.message_id}">
+        <div class="xq-main">
+          <span class="xq-ico">${allDone ? '✅' : '🎯'}</span>
+          <div class="body">
+            <h3><a href="#/m/${q.message_id}">${q.title}</a></h3>
+            <p class="meta">${q.course ? coursePill(q.course, { link: false }) : ''}<span>${relDay(String(q.date).slice(0, 10))}</span>${allDone ? html`<span class="ok-txt">Zrobione</span>` : ''}</p>
+            ${q.summary ? html`<p class="sum">${q.summary}</p>` : ''}
+          </div>
+          <button class="btn sm ghost icon" data-xmore="${q.message_id}" title="Więcej">${icon('more', 'sm')}</button>
         </div>
+        <div class="xq-items">
+          ${q.items.map(
+            (it) => html`
+            <div class="xq-item">
+              <span class="ico">${it.type === 'html' ? '🧩' : LINK_ICON[it.kind] || '🔗'}</span>
+              <span class="lbl">${itemLabel(it)}${it.opened_at && !it.done_at ? html` <span class="muted">· otwarty</span>` : ''}</span>
+              <button class="btn sm ${it.done_at ? '' : 'primary'}" data-open="${it.key}">${icon('play', 'sm')}${it.done_at ? 'Otwórz' : 'Rozwiąż'}</button>
+              <button class="btn sm ghost tick ${it.done_at ? 'on' : ''}" data-done="${it.key}" title="${it.done_at ? 'Oznacz jako niezrobiony' : 'Oznacz jako zrobiony'}" aria-pressed="${Boolean(it.done_at)}">${icon('check', 'sm')}<span class="label-hide">${it.done_at ? 'Zrobione' : 'Zrobione?'}</span></button>
+            </div>`,
+          )}
+        </div>
+      </div>`;
+  };
+
+  const render = () => {
+    main.innerHTML = String(html`
+    <div class="page">
+      <div class="topbar"><h1>Quizy<span class="sub">Quizy od prowadzących i Twoje własne — z każdego materiału albo całego przedmiotu.</span></h1></div>
+
+      <div class="seg tabs-seg" role="tablist">
+        <button class="${tab === 'prowadzacy' ? 'active' : ''}" data-tab="prowadzacy" role="tab"><span class="e">🎯</span> Od prowadzących${newCount ? html` <span class="badge">${newCount}</span>` : ''}</button>
+        <button class="${tab === 'moje' ? 'active' : ''}" data-tab="moje" role="tab"><span class="e">🧩</span> Moje quizy${quizzes.length ? html` <span class="muted">${quizzes.length}</span>` : ''}</button>
       </div>
 
-      <div class="section">
-        <div class="section-head"><h2>Twoje quizy</h2><span class="muted">${quizzes.length}</span></div>
-        ${quizzes.length
-          ? html`<div class="list">${quizzes.map(
-              (q) => html`
-              <div class="card row-item" style="align-items:center">
-                <span style="font-size:28px">🧩</span>
-                <div class="body">
-                  <h3><a href="#/quiz/${q.id}">${q.title}</a></h3>
-                  <p style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">${q.course ? coursePill(q.course, { link: false }) : ''}<span>${pl(q.question_count, 'pytanie', 'pytania', 'pytań')} · ${pl(q.flashcard_count, 'fiszka', 'fiszki', 'fiszek')} · ${fmtDate(q.created_at)}</span>
-                  ${q.attempts ? html`<span>· ${pl(q.attempts, 'podejście', 'podejścia', 'podejść')}</span>` : ''}</p>
+      ${tab === 'prowadzacy'
+        ? groups.length
+          ? html`${groups.map(
+              (g) => html`
+              <div class="teacher section">
+                <div class="teacher-head">
+                  <span class="avatar">${initials(g.name)}</span>
+                  <div><h2>${g.name}</h2><span class="muted">${pl(g.quizzes.length, 'quiz', 'quizy', 'quizów')}${(() => {
+                    const n = g.quizzes.filter((q) => q.items.some((i) => !i.done_at)).length;
+                    return n ? ` · ${pl(n, 'do zrobienia', 'do zrobienia', 'do zrobienia')}` : ' · wszystko zrobione 🎉';
+                  })()}</span></div>
                 </div>
-                ${q.best != null ? html`<span class="badge ${q.best >= 0.8 ? '' : 'soft'}" title="Najlepszy wynik">${Math.round(q.best * 100)}%</span>` : ''}
-                <div class="btn-row">
-                  ${q.flashcard_count ? html`<a class="btn sm ghost" href="#/fiszki/${q.id}" title="Fiszki">${icon('cards', 'sm')}</a>` : ''}
-                  <a class="btn sm" href="#/quiz/${q.id}">${icon('play', 'sm')}Rozwiąż</a>
-                  <button class="btn sm ghost icon" data-del="${q.id}" title="Usuń">${icon('trash', 'sm')}</button>
-                </div>
+                <div class="list">${g.quizzes.map(xqCard)}</div>
               </div>`,
-            )}</div>`
-          : html`<div class="card empty"><div class="big">🧩</div><h3>Jeszcze żadnego quizu</h3><p>Otwórz dowolny materiał i kliknij „Zrób quiz” — albo utwórz quiz z całego przedmiotu powyżej.</p><a class="btn primary" href="#/materialy">Przejdź do materiałów</a></div>`}
-      </div>
+            )}`
+          : html`<div class="card empty"><div class="big">🎯</div><h3>Jeszcze nie ma quizów od prowadzących</h3>
+              <p>Gdy prowadzący przyśle quiz mailem — jako artefakt Claude, plik HTML, Quizlet czy Kahoot — pojawi się tutaj automatycznie, pogrupowany według nadawcy.</p>
+              <p class="muted" style="font-size:14px">Jakiś quiz się nie pojawił? Otwórz ten mail i w menu ⋯ wybierz „To jest quiz od prowadzącego”.</p></div>`
+        : html`
+          <div class="grid" style="margin-bottom:10px">
+            <a class="card pad" href="#/fiszki" style="display:flex;gap:16px;align-items:center">
+              <span style="font-size:38px">🃏</span>
+              <div style="flex:1"><h3 class="serif" style="font-size:20px">Fiszki do powtórki</h3><p class="muted" style="margin:4px 0 0">${cards.length ? `${pl(cards.length, 'karta czeka', 'karty czekają', 'kart czeka')} na dziś` : 'Na dziś wszystko powtórzone 🎉'}</p></div>
+              ${cards.length ? html`<span class="btn primary">${icon('play', 'sm')}Start</span>` : ''}
+            </a>
+            <div class="card pad">
+              <h3 class="serif" style="font-size:20px;margin-bottom:10px">Quiz z przedmiotu</h3>
+              ${courses.length
+                ? html`<div style="display:flex;gap:8px"><select class="field" id="qc">${courses.map((c) => html`<option value="${c.id}">${c.emoji} ${c.name}</option>`)}</select><button class="btn primary" id="qc-go">${icon('sparkles', 'sm')}Utwórz</button></div>`
+                : html`<p class="muted" style="margin:0">Przedmioty pojawią się, gdy AI uporządkuje maile.</p>`}
+            </div>
+          </div>
+          <div class="section">
+            ${quizzes.length
+              ? html`<div class="list">${quizzes.map(
+                  (q) => html`
+                  <div class="card row-item" style="align-items:center">
+                    <span style="font-size:28px">🧩</span>
+                    <div class="body">
+                      <h3><a href="#/quiz/${q.id}">${q.title}</a></h3>
+                      <p style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">${q.course ? coursePill(q.course, { link: false }) : ''}<span>${pl(q.question_count, 'pytanie', 'pytania', 'pytań')} · ${pl(q.flashcard_count, 'fiszka', 'fiszki', 'fiszek')} · ${fmtDate(q.created_at)}</span>
+                      ${q.attempts ? html`<span>· ${pl(q.attempts, 'podejście', 'podejścia', 'podejść')}</span>` : ''}</p>
+                    </div>
+                    ${q.best != null ? html`<span class="badge ${q.best >= 0.8 ? '' : 'soft'}" title="Najlepszy wynik">${Math.round(q.best * 100)}%</span>` : ''}
+                    <div class="btn-row">
+                      ${q.flashcard_count ? html`<a class="btn sm ghost" href="#/fiszki/${q.id}" title="Fiszki">${icon('cards', 'sm')}</a>` : ''}
+                      <a class="btn sm" href="#/quiz/${q.id}">${icon('play', 'sm')}Rozwiąż</a>
+                      <button class="btn sm ghost icon" data-del="${q.id}" title="Usuń">${icon('trash', 'sm')}</button>
+                    </div>
+                  </div>`,
+                )}</div>`
+              : html`<div class="card empty"><div class="big">🧩</div><h3>Jeszcze żadnego quizu</h3><p>Otwórz dowolny materiał i kliknij „Zrób quiz” — albo utwórz quiz z całego przedmiotu powyżej.</p><a class="btn primary" href="#/materialy">Przejdź do materiałów</a></div>`}
+          </div>`}
     </div>`);
-  main.querySelector('#qc-go')?.addEventListener('click', () => {
-    const id = main.querySelector('#qc').value;
-    const c = courses.find((x) => String(x.id) === id);
-    quizDialog({ endpoint: `/courses/${id}/quiz`, defaultQuestions: 15, title: `Quiz: ${c?.name || ''}` });
-  });
-  main.querySelectorAll('[data-del]').forEach((b) =>
-    b.addEventListener('click', async () => {
-      if (!(await confirmBox('Usunąć quiz?', 'Razem z wynikami i fiszkami.', { ok: 'Usuń', danger: true }))) return;
-      await api(`/quizzes/${b.dataset.del}`, { method: 'DELETE' });
-      b.closest('.row-item').remove();
-      toast('Usunięto quiz');
-    }),
-  );
+    bind();
+  };
+
+  const setStatus = async (key, body) => {
+    await api('/external-quizzes/status', { method: 'POST', body: { key, ...body } });
+    for (const q of external) for (const it of q.items) if (it.key === key) {
+      if ('done' in body) it.done_at = body.done ? new Date().toISOString() : null;
+      if (body.opened) it.opened_at ||= new Date().toISOString();
+    }
+  };
+
+  function bind() {
+    main.querySelectorAll('[data-tab]').forEach((b) =>
+      b.addEventListener('click', () => {
+        tab = b.dataset.tab;
+        history.replaceState(null, '', `#/quizy${tab === 'moje' ? '?tab=moje' : ''}`);
+        render();
+      }),
+    );
+    main.querySelectorAll('[data-open]').forEach((b) =>
+      b.addEventListener('click', async () => {
+        const key = b.dataset.open;
+        const q = external.find((x) => x.items.some((i) => i.key === key));
+        const it = q.items.find((i) => i.key === key);
+        if (it.type === 'html') openViewer({ id: it.id, type: 'html', filename: `${it.label}.html` });
+        else window.open(it.url, '_blank', 'noopener');
+        setStatus(key, { opened: true }).catch(() => {});
+      }),
+    );
+    main.querySelectorAll('[data-done]').forEach((b) =>
+      b.addEventListener('click', async () => {
+        const key = b.dataset.done;
+        const it = external.flatMap((q) => q.items).find((i) => i.key === key);
+        try {
+          await setStatus(key, { done: !it.done_at });
+          if (it.done_at) toast('Brawo! Quiz oznaczony jako zrobiony ✅');
+          render();
+          refreshCounts();
+        } catch (err) {
+          toastError(err);
+        }
+      }),
+    );
+    main.querySelectorAll('[data-xmore]').forEach((b) =>
+      b.addEventListener('click', (e) => {
+        const q = external.find((x) => String(x.message_id) === b.dataset.xmore);
+        popupMenu(e.currentTarget, [
+          { label: 'Otwórz maila', icon: 'mail', action: () => (location.hash = `#/m/${q.message_id}`) },
+          { label: 'Przećwicz z asystentem', icon: 'chat', action: () => startChat({ mode: 'exam', courseId: q.course?.id || null, text: `Przepytaj mnie z zakresu quizu „${q.title}” [[M${q.message_id}]] — podobnymi pytaniami, ale innymi niż w quizie.` }) },
+          { label: 'Zrób podobny quiz w aplikacji', icon: 'sparkles', action: () => quizDialog({ endpoint: `/messages/${q.message_id}/quiz`, defaultQuestions: 10, title: `Quiz: ${q.title}` }) },
+          '-',
+          {
+            label: 'To nie jest quiz',
+            icon: 'x',
+            action: async () => {
+              await api(`/messages/${q.message_id}`, { method: 'PATCH', body: { quiz_flag: false } });
+              external.splice(external.indexOf(q), 1);
+              for (const g of groups) g.quizzes = g.quizzes.filter((x) => x !== q);
+              groups.splice(0, groups.length, ...groups.filter((g) => g.quizzes.length));
+              toast('Usunięto z listy quizów');
+              render();
+              refreshCounts();
+            },
+          },
+        ]);
+      }),
+    );
+    main.querySelector('#qc-go')?.addEventListener('click', () => {
+      const id = main.querySelector('#qc').value;
+      const c = courses.find((x) => String(x.id) === id);
+      quizDialog({ endpoint: `/courses/${id}/quiz`, defaultQuestions: 15, title: `Quiz: ${c?.name || ''}` });
+    });
+    main.querySelectorAll('[data-del]').forEach((b) =>
+      b.addEventListener('click', async () => {
+        if (!(await confirmBox('Usunąć quiz?', 'Razem z wynikami i fiszkami.', { ok: 'Usuń', danger: true }))) return;
+        await api(`/quizzes/${b.dataset.del}`, { method: 'DELETE' });
+        b.closest('.row-item').remove();
+        toast('Usunięto quiz');
+      }),
+    );
+  }
+
+  render();
 }
 
 // ---------- Rozwiązywanie quizu ----------

@@ -80,8 +80,13 @@ export async function ingestRawEmail(raw, meta = {}) {
 
   const spam = scoreMessage({ headers: parsed.headers, fromAddr, fromName, subject, text });
   // Bez AI: pewny spam i newslettery od razu odkładamy; resztę pokazujemy.
-  // Z AI: wszystko poza pewnym spamem idzie do analizy.
-  const aiStatus = !aiConfigured() ? 'disabled' : spam.verdict === 'spam' && spam.certain ? 'skipped' : 'pending';
+  // Z AI: analizujemy wszystko poza pewnym spamem, nadawcami oznaczonymi jako "nie studia"
+  // i newsletterami bez śladu studiów (skrzynka prywatna — szkoda pieniędzy na reklamy sklepów).
+  let aiStatus = 'pending';
+  if (!aiConfigured()) aiStatus = 'disabled';
+  else if (spam.verdict === 'spam' && spam.certain) aiStatus = 'skipped';
+  else if (spam.ignored) aiStatus = 'skipped';
+  else if (spam.bulk && !spam.studyHint) aiStatus = 'skipped';
 
   const info = db
     .prepare(

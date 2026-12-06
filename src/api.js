@@ -2,13 +2,15 @@ import express from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
 import { config, aiConfigured, mailConfigured } from './config.js';
-import { db, findOrCreateCourse, ftsQuery, parseJson, reindexMessage } from './db.js';
+import { db, findOrCreateCourse, ftsQuery, parseJson, reindexMessage, removeSender, senderTrust, setSender } from './db.js';
 import { loginHandler, logoutHandler, passwordRequired, requireAuth } from './auth.js';
 import { syncNow, syncStatus } from './mail/sync.js';
 import { ingestManual, ingestRawEmail } from './mail/ingest.js';
 import { docxToHtml, extractAttachmentText, fileType } from './extract.js';
 import { askAboutMaterial, generateQuiz, AiError } from './ai.js';
 import { kickProcessor, queueStatus } from './processor.js';
+import { externalQuizzes, newExternalQuizCount, setArtifactStatus } from './external-quizzes.js';
+import { MODES, runTutorTurn } from './tutor.js';
 
 export const api = express.Router();
 
@@ -161,6 +163,9 @@ api.get('/dashboard', (req, res) => {
     courses,
     quiz,
     flashcardsDue: dueFlashcards().length,
+    externalQuizzesNew: newExternalQuizCount(),
+    externalQuizzes: externalQuizzes().slice(0, 3),
+    chats: db.prepare('SELECT id, title, mode, updated_at FROM chats WHERE title IS NOT NULL ORDER BY updated_at DESC LIMIT 3').all(),
     sync: syncStatus(),
     queue: queueStatus(),
     aiEnabled: aiConfigured(),
@@ -210,7 +215,7 @@ api.get('/messages/:id', (req, res) => {
   const id = idParam(req);
   const m = db.prepare(`${LIST_SELECT} WHERE m.id = ?`).get(id);
   if (!m) return res.status(404).json({ error: 'Nie znaleziono.' });
-  const full = db.prepare('SELECT text, html, key_points, spam_reasons, spam_score, ai_error, to_addr FROM messages WHERE id = ?').get(id);
+  const full = db.prepare('SELECT text, html, key_points, spam_reasons, spam_score, ai_error, to_addr, quiz_flag FROM messages WHERE id = ?').get(id);
   const attachments = db
     .prepare('SELECT id, filename, content_type, size, text_status, pages, inline, path IS NOT NULL AS stored, length(text) AS text_length FROM attachments WHERE message_id = ? ORDER BY id')
     .all(id)
@@ -227,6 +232,9 @@ api.get('/messages/:id', (req, res) => {
     spam_reasons: parseJson(full.spam_reasons, []),
     spam_score: full.spam_score,
     ai_error: full.ai_error,
+    quiz_flag: full.quiz_flag,
+    is_teacher_quiz: externalQuizzes().some((q) => q.message_id === id),
+    sender_trust: m.from_addr ? senderTrust(m.from_addr) : null,
     attachments,
     links,
     deadlines,
@@ -254,8 +262,16 @@ api.patch('/messages/:id', (req, res) => {
     db.prepare("UPDATE messages SET course_id = ?, verdict_source = 'user' WHERE id = ?").run(courseId, id);
     db.prepare("UPDATE deadlines SET course_id = ? WHERE message_id = ?").run(courseId, id);
   }
+  if ('quiz_flag' in b) {
+    db.prepare('UPDATE messages SET quiz_flag = ? WHERE id = ?').run(b.quiz_flag === true ? 1 : b.quiz_flag === false ? 0 : null, id);
+  }
   if ('verdict' in b && VERDICTS.includes(b.verdict)) {
     db.prepare("UPDATE messages SET verdict = ?, verdict_source = 'user', verdict_reason = 'Zmienione ręcznie' WHERE id = ?").run(b.verdict, id);
+    // Uczymy się nadawców: materiał -> nadawca od studiów; poprawka "to nie studia" cofa automatyczne rozpoznanie.
+    if (m.from_addr) {
+      if (b.verdict === 'study') setSender(m.from_addr, { name: m.from_name || null, trust: 'study' });
+      else if (senderTrust(m.from_addr) === 'study' && db.prepare("SELECT source FROM senders WHERE addr = ?").get(m.from_addr)?.source === 'auto') removeSender(m.from_addr);
+    }
     // Mail, który reguły uznały za spam, a teraz jest materiałem: niech AI go uporządkuje.
     if (b.verdict === 'study' && aiConfigured() && ['skipped', 'disabled'].includes(m.ai_status)) {
       db.prepare("UPDATE messages SET ai_status = 'pending' WHERE id = ?").run(id);
@@ -661,6 +677,161 @@ api.get('/settings', (req, res) => {
     queue: queueStatus(),
     dataDir: config.dataDir,
   });
+});
+
+// ---------- Quizy od prowadzących (artefakty) ----------
+
+api.get('/external-quizzes', (req, res) => {
+  res.json(externalQuizzes({ includeHidden: req.query.all === '1' }));
+});
+
+api.post('/external-quizzes/status', (req, res) => {
+  const { key, done, opened } = req.body || {};
+  if (!setArtifactStatus(String(key || ''), { done, opened: Boolean(opened) })) return res.status(400).json({ error: 'Nieprawidłowy klucz.' });
+  res.json({ ok: true });
+});
+
+// ---------- Nadawcy ----------
+
+api.get('/senders', (req, res) => {
+  res.json(
+    db
+      .prepare(
+        `SELECT s.*, (SELECT COUNT(*) FROM messages m WHERE m.from_addr = s.addr) AS messages
+         FROM senders s ORDER BY s.trust, s.name COLLATE NOCASE, s.addr`,
+      )
+      .all(),
+  );
+});
+
+api.post('/senders', (req, res) => {
+  const { addr, trust, name } = req.body || {};
+  if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(String(addr || '').trim())) return res.status(400).json({ error: 'Podaj poprawny adres e-mail.' });
+  if (!['study', 'ignore'].includes(trust)) return res.status(400).json({ error: 'Nieprawidłowy rodzaj.' });
+  setSender(addr, { trust, name: name || null });
+  res.json({ ok: true });
+});
+
+api.delete('/senders/:addr', (req, res) => {
+  removeSender(req.params.addr);
+  res.json({ ok: true });
+});
+
+// ---------- Asystent nauki ----------
+
+function chatRow(c) {
+  if (!c) return null;
+  const course = c.course_id ? db.prepare('SELECT id, name, emoji, color FROM courses WHERE id = ?').get(c.course_id) : null;
+  return { ...c, course };
+}
+
+api.get('/chats', (req, res) => {
+  res.json(
+    db
+      .prepare(
+        `SELECT c.*, (SELECT COUNT(*) FROM chat_messages x WHERE x.chat_id = c.id) AS message_count,
+                (SELECT text FROM chat_messages x WHERE x.chat_id = c.id AND x.role = 'assistant' ORDER BY x.id DESC LIMIT 1) AS last_answer
+         FROM chats c
+         WHERE EXISTS (SELECT 1 FROM chat_messages x WHERE x.chat_id = c.id) OR c.created_at > datetime('now', '-1 hour')
+         ORDER BY c.updated_at DESC LIMIT 100`,
+      )
+      .all()
+      .map((c) => ({ ...chatRow(c), last_answer: c.last_answer ? c.last_answer.replace(/\[\[M\d+\]\]/g, '').slice(0, 160) : null })),
+  );
+});
+
+api.post('/chats', (req, res) => {
+  if (!requireAi(res)) return;
+  const mode = MODES[req.body?.mode] ? req.body.mode : 'ask';
+  const courseId = req.body?.course_id ? db.prepare('SELECT id FROM courses WHERE id = ?').get(Number(req.body.course_id))?.id ?? null : null;
+  const info = db.prepare('INSERT INTO chats(title, mode, course_id) VALUES (?, ?, ?)').run(null, mode, courseId);
+  res.json(chatRow(db.prepare('SELECT * FROM chats WHERE id = ?').get(Number(info.lastInsertRowid))));
+});
+
+api.get('/chats/:id', (req, res) => {
+  const chat = db.prepare('SELECT * FROM chats WHERE id = ?').get(idParam(req));
+  if (!chat) return res.status(404).json({ error: 'Nie znaleziono rozmowy.' });
+  const messages = db
+    .prepare('SELECT id, role, text, sources, created_at FROM chat_messages WHERE chat_id = ? ORDER BY id')
+    .all(chat.id)
+    .map((m) => ({ ...m, sources: parseJson(m.sources, []) }));
+  res.json({ ...chatRow(chat), messages });
+});
+
+api.patch('/chats/:id', (req, res) => {
+  const id = idParam(req);
+  if (typeof req.body?.title === 'string' && req.body.title.trim()) {
+    db.prepare('UPDATE chats SET title = ? WHERE id = ?').run(req.body.title.trim().slice(0, 100), id);
+  }
+  res.json({ ok: true });
+});
+
+api.delete('/chats/:id', (req, res) => {
+  db.prepare('DELETE FROM chats WHERE id = ?').run(idParam(req));
+  res.json({ ok: true });
+});
+
+// Tytuły materiałów do podpisywania odnośników [[M12]] w odpowiedziach asystenta.
+api.get('/material-titles', (req, res) => {
+  const rows = db
+    .prepare(
+      `SELECT m.id, COALESCE(m.title, m.subject) AS title, c.emoji FROM messages m LEFT JOIN courses c ON c.id = m.course_id
+       WHERE m.verdict = 'study'`,
+    )
+    .all();
+  res.json(Object.fromEntries(rows.map((r) => [r.id, { t: r.title, e: r.emoji || '📄' }])));
+});
+
+const busyChats = new Set();
+
+// Odpowiedź asystenta płynie strumieniem (Server-Sent Events w odpowiedzi na POST).
+api.post('/chats/:id/messages', async (req, res) => {
+  if (!requireAi(res)) return;
+  const chat = db.prepare('SELECT * FROM chats WHERE id = ?').get(idParam(req));
+  if (!chat) return res.status(404).json({ error: 'Nie znaleziono rozmowy.' });
+  const text = String(req.body?.text || '').trim();
+  if (!text) return res.status(400).json({ error: 'Napisz pytanie.' });
+  if (busyChats.has(chat.id)) return res.status(409).json({ error: 'Asystent jeszcze odpowiada na poprzednie pytanie.' });
+  busyChats.add(chat.id);
+
+  res.status(200);
+  res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-cache, no-transform');
+  res.setHeader('X-Accel-Buffering', 'no');
+  res.flushHeaders?.();
+  const send = (event, data) => {
+    if (!res.writableEnded) res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+  };
+  const ac = new AbortController();
+  res.on('close', () => {
+    if (!res.writableFinished) ac.abort();
+  });
+  const ping = setInterval(() => res.write(': ping\n\n'), 15000);
+
+  const userMsg = db.prepare("INSERT INTO chat_messages(chat_id, role, text) VALUES (?, 'user', ?)").run(chat.id, text.slice(0, 8000));
+  if (!chat.title) db.prepare('UPDATE chats SET title = ? WHERE id = ?').run(text.replace(/\s+/g, ' ').slice(0, 70), chat.id);
+  try {
+    const out = await runTutorTurn(chat, text, {
+      signal: ac.signal,
+      onEvent: (e) => send(e.type, e),
+    });
+    const info = db
+      .prepare("INSERT INTO chat_messages(chat_id, role, text, sources) VALUES (?, 'assistant', ?, ?)")
+      .run(chat.id, out.text, JSON.stringify(out.sources));
+    db.prepare("UPDATE chats SET updated_at = datetime('now') WHERE id = ?").run(chat.id);
+    send('done', { id: Number(info.lastInsertRowid), text: out.text, sources: out.sources });
+  } catch (err) {
+    // Nieudane pytanie znika z historii — można je zadać jeszcze raz.
+    db.prepare('DELETE FROM chat_messages WHERE id = ?').run(Number(userMsg.lastInsertRowid));
+    if (!ac.signal.aborted) {
+      console.error('[asystent]', err?.message || err);
+      send('error', { error: err instanceof AiError ? err.message : 'Nie udało się uzyskać odpowiedzi. Spróbuj ponownie.' });
+    }
+  } finally {
+    clearInterval(ping);
+    busyChats.delete(chat.id);
+    res.end();
+  }
 });
 
 // ---------- Błędy ----------

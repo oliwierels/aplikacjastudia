@@ -66,6 +66,26 @@ async function odfText(buffer) {
   return { text: f ? xmlText(await f.async('string')) : '' };
 }
 
+// Teksty z <script>: napisy w cudzysłowach, które wyglądają na zdania (pytania, odpowiedzi, wyjaśnienia).
+function scriptStrings(src) {
+  const scripts = [...src.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/gi)].map((m) => m[1]).join('\n');
+  if (!scripts) return '';
+  const out = [];
+  const seen = new Set();
+  const re = /(["'`])((?:\\.|(?!\1)[^\\\n])*)\1/g;
+  let m;
+  while ((m = re.exec(scripts)) && out.length < 3000) {
+    const str = m[2].replace(/\\n/g, ' ').replace(/\\(["'`\\])/g, '$1').trim();
+    // Pomijamy selektory, nazwy klas, adresy i krótkie identyfikatory.
+    if (str.length < 4 || !/\p{L}{2,}/u.test(str) || /^[\w.#\-\[\]=:>~ ]+$/.test(str) && !/\s\p{L}/u.test(str)) continue;
+    if (/^(https?:|\/|\.\/|data:)/.test(str) || /[{};]\s*$/.test(str) || /<\/?[a-z]/i.test(str)) continue;
+    if (seen.has(str)) continue;
+    seen.add(str);
+    out.push(str);
+  }
+  return out.join('\n');
+}
+
 /** Zwraca { text, status, pages } — status: ok | empty | unsupported | error */
 export async function extractAttachmentText(buffer, filename, contentType) {
   const type = fileType(filename, contentType);
@@ -92,18 +112,22 @@ export async function extractAttachmentText(buffer, filename, contentType) {
       case 'text':
         out = { text: buffer.toString('utf8') };
         break;
-      case 'html':
-        out = {
-          text: sanitizeHtml(buffer.toString('utf8'), {
-            allowedTags: [],
-            allowedAttributes: {},
-            nonTextTags: ['style', 'script', 'textarea', 'option', 'noscript', 'title', 'head'],
-          })
-            .replace(/[ \t]+/g, ' ')
-            .replace(/\n\s*\n\s*\n+/g, '\n\n')
-            .trim(),
-        };
+      case 'html': {
+        const src = buffer.toString('utf8');
+        let text = sanitizeHtml(src, {
+          allowedTags: [],
+          allowedAttributes: {},
+          nonTextTags: ['style', 'script', 'textarea', 'option', 'noscript', 'title', 'head'],
+        })
+          .replace(/[ \t]+/g, ' ')
+          .replace(/\n\s*\n\s*\n+/g, '\n\n')
+          .trim();
+        // Artefakty z quizami trzymają pytania w kodzie JavaScript — wyciągamy z niego teksty.
+        const fromScript = scriptStrings(src);
+        if (fromScript) text += `\n\n[Treść z kodu artefaktu]\n${fromScript}`;
+        out = { text };
         break;
+      }
       default:
         return { text: null, status: 'unsupported', pages: null };
     }

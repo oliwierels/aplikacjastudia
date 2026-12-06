@@ -9,7 +9,7 @@ import { logAiUsage } from './db.js';
 import { fileType } from './extract.js';
 
 let client = null;
-function anthropic() {
+export function anthropic() {
   if (!client) {
     client = new Anthropic({ apiKey: config.ai.apiKey, maxRetries: 3, timeout: 5 * 60 * 1000 });
   }
@@ -17,11 +17,11 @@ function anthropic() {
 }
 
 // Gdy model odmówi (filtry bezpieczeństwa potrafią się mylić), API samo ponowi prośbę na modelu zapasowym.
-const FALLBACK = { betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default' };
+export const FALLBACK = { betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default' };
 
 export class AiError extends Error {}
 
-function friendlyError(err) {
+export function friendlyError(err) {
   if (err instanceof AiError) return err;
   if (err instanceof Anthropic.AuthenticationError) return new AiError('Nieprawidłowy klucz ANTHROPIC_API_KEY.');
   if (err instanceof Anthropic.PermissionDeniedError) return new AiError('Klucz API nie ma dostępu do wybranego modelu.');
@@ -140,7 +140,7 @@ export function materialBlocks(items, { maxChars = 600_000, includeFiles = true 
 const AnalysisSchema = z.object({
   verdict: z.enum(['study', 'other', 'newsletter', 'spam']),
   verdict_reason: z.string(),
-  kind: z.enum(['material', 'assignment', 'exam', 'schedule', 'announcement', 'admin', 'other']),
+  kind: z.enum(['material', 'quiz', 'assignment', 'exam', 'schedule', 'announcement', 'admin', 'other']),
   course: z.string().nullable(),
   title: z.string(),
   summary: z.string(),
@@ -155,16 +155,16 @@ const AnalysisSchema = z.object({
   tags: z.array(z.string()),
 });
 
-const ANALYSIS_SYSTEM = `Porządkujesz uczelnianą skrzynkę mailową dorosłej studentki. Na tę skrzynkę przychodzą materiały dydaktyczne od prowadzących, ogłoszenia dziekanatu, plany zajęć, ale też spam i newslettery.
+const ANALYSIS_SYSTEM = `Porządkujesz skrzynkę mailową dorosłej studentki. To jej prywatna skrzynka (np. o2.pl): przychodzą na nią materiały dydaktyczne od prowadzących, wiadomości od starosty i z uczelni, ale też zwykła prywatna poczta, sklepy, banki, spam i newslettery.
 
 Dla każdego maila zwróć:
 - verdict:
   • "study" — wszystko, co dotyczy jej studiów: materiały, wykłady, prezentacje, zadania, terminy, zaliczenia, egzaminy, plan zajęć, informacje od prowadzących, starosty roku, dziekanatu lub uczelni, które jej dotyczą.
-  • "other" — prawdziwa, nieszkodliwa wiadomość, która nie dotyczy nauki (np. sprawy prywatne).
+  • "other" — prawdziwa, nieszkodliwa wiadomość, która nie dotyczy nauki (sprawy prywatne, rodzina, zakupy, bank, urzędy, rachunki).
   • "newsletter" — wysyłki masowe, marketing, ogólnouczelniane biuletyny i reklamy wydarzeń, które nie wymagają od niej działania.
   • "spam" — niechciane oferty, oszustwa, phishing (np. "skrzynka pełna, zaloguj się", "dopłać do paczki", podszywanie się pod uczelnię).
 - verdict_reason — jedno krótkie zdanie po polsku, dlaczego.
-- kind — rodzaj: material (materiały do nauki), assignment (zadanie/projekt do oddania), exam (kolokwium, egzamin, zaliczenie), schedule (plan, zmiana terminu lub sali, odwołane zajęcia), announcement (ogłoszenie), admin (sprawy dziekanatowe, opłaty, dokumenty), other.
+- kind — rodzaj: material (materiały do nauki), quiz (quiz, test lub pytania do samodzielnego rozwiązania — np. link do artefaktu Claude z quizem, załącznik HTML z quizem, formularz z pytaniami), assignment (zadanie/projekt do oddania), exam (kolokwium, egzamin, zaliczenie), schedule (plan, zmiana terminu lub sali, odwołane zajęcia), announcement (ogłoszenie), admin (sprawy dziekanatowe, opłaty, dokumenty), other.
 - course — nazwa przedmiotu, którego dotyczy mail. Jeśli pasuje do któregoś z istniejących przedmiotów z listy, użyj DOKŁADNIE tej nazwy. Nową nazwę podaj w mianowniku, zwięźle, bez kodu przedmiotu i bez "wykład"/"ćwiczenia" (np. "Psychologia rozwojowa"). null, jeśli mail nie dotyczy konkretnego przedmiotu.
 - title — krótki, czytelny tytuł po polsku (do 70 znaków), mówiący, co jest w środku (np. "Wykład 5: Teorie przywiązania — slajdy").
 - summary — streszczenie po polsku w 2–4 zdaniach, prostym językiem. Jeśli są załączniki, napisz, co zawierają.
@@ -174,7 +174,7 @@ Dla każdego maila zwróć:
 
 Pisz ciepło i rzeczowo, bez żargonu. Nie wymyślaj informacji, których nie ma w mailu.`;
 
-export async function analyzeMessage(message, attachments, courseNames) {
+export async function analyzeMessage(message, attachments, courseNames, { knownSender = false } = {}) {
   // Do klasyfikacji wystarczy treść maila i początek każdego załącznika
   // (pełna treść trafia do quizów i pytań).
   const body = messageBody(message).slice(0, 40_000);
@@ -188,7 +188,7 @@ export async function analyzeMessage(message, attachments, courseNames) {
     }
   }
   const userContent = `Istniejące przedmioty: ${courseNames.length ? courseNames.map((c) => `"${c}"`).join(', ') : '(jeszcze brak)'}
-
+${knownSender ? 'Ten nadawca przysyłał już wcześniej materiały ze studiów.\n' : ''}
 <mail>
 ${text}
 </mail>`;

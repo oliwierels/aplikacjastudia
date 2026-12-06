@@ -1,4 +1,5 @@
-// Dane pokazowe do lokalnego podglądu: kilka maili z "uczelni", spam, newsletter, załączniki.
+// Dane pokazowe do lokalnego podglądu: prywatna skrzynka (jak o2.pl) z materiałami od prowadzących,
+// quizami-artefaktami od dr. Rafała Nowaka, prywatną pocztą, spamem i newsletterami.
 // Uruchom:  DATA_DIR=./data-demo APP_PASSWORD=demo npm run demo  &&  DATA_DIR=./data-demo APP_PASSWORD=demo npm start
 // Bez klucza AI skrypt wpisuje gotowe streszczenia i przykładowy quiz, żeby było widać, jak to wygląda.
 import fs from 'node:fs';
@@ -6,7 +7,6 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import MailComposer from 'nodemailer/lib/mail-composer/index.js';
 
-process.env.UNIVERSITY_DOMAINS ||= 'uczelnia.edu.pl';
 process.env.SYNC_INTERVAL_MINUTES = '0';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -205,6 +205,60 @@ Kasia`,
   },
   {
     mail: {
+      from: '"Rafał Nowak" <rafal.nowak.metodologia@gmail.com>',
+      subject: 'Quiz po zajęciach 6 - dobór próby',
+      date: ago(2, 18),
+      text: `Dzień dobry,
+
+w załączniku quiz po dzisiejszych zajęciach (dobór próby). Proszę otworzyć plik w przeglądarce i rozwiązać przed kolokwium — pytania na kolokwium będą podobne.
+
+Pozdrawiam
+Rafał Nowak`,
+      attachments: [file('quiz-metodologia-rafal.html', 'text/html')],
+    },
+    analysis: {
+      verdict: 'study', verdict_reason: 'Quiz od prowadzącego zajęcia z metodologii.', kind: 'quiz', course: 'Metodologia badań społecznych',
+      title: 'Quiz: dobór próby (zajęcia 6)',
+      summary: 'Dr Rafał Nowak przesłał interaktywny quiz (5 pytań) o doborze próby: próba losowa prosta, dobór warstwowy, kwotowy i metoda kuli śnieżnej. Pytania na kolokwium mają być podobne.',
+      key_points: ['Próba losowa prosta — równe szanse wylosowania', 'Dobór warstwowy — losowanie z jednorodnych warstw', 'Dobór kwotowy jest nielosowy', 'Kula śnieżna — grupy trudno dostępne', 'Operat losowania — wykaz elementów populacji'],
+      deadlines: [], tags: ['quiz', 'dobór próby'],
+    },
+  },
+  {
+    mail: {
+      from: '"Rafał Nowak" <rafal.nowak.metodologia@gmail.com>',
+      subject: 'Powtórka przed kolokwium - zmienne i operacjonalizacja',
+      date: ago(0, 8),
+      text: `Dzień dobry,
+
+przygotowałem krótką powtórkę w formie quizu — zmienne, wskaźniki i operacjonalizacja:
+https://claude.ai/public/artifacts/8b2d0c71-powtorka-zmienne
+
+Powodzenia na kolokwium!
+R. Nowak`,
+    },
+    analysis: {
+      verdict: 'study', verdict_reason: 'Quiz powtórkowy od prowadzącego.', kind: 'quiz', course: 'Metodologia badań społecznych',
+      title: 'Quiz powtórkowy: zmienne i operacjonalizacja',
+      summary: 'Link do quizu (artefakt Claude) powtarzającego rodzaje zmiennych, wskaźniki i operacjonalizację przed kolokwium z metodologii.',
+      key_points: ['Rodzaje zmiennych', 'Wskaźniki', 'Operacjonalizacja'],
+      deadlines: [], tags: ['quiz', 'powtórka'],
+    },
+  },
+  {
+    mail: {
+      from: '"Sklep z obuwiem" <zamowienia@butyonline.pl>',
+      subject: 'Twoje zamówienie nr 48211 zostało wysłane',
+      date: ago(1, 13),
+      text: 'Dzień dobry, Twoja paczka została nadana. Numer przesyłki: 6200 1234 5678. Dziękujemy za zakupy!',
+    },
+    analysis: {
+      verdict: 'other', verdict_reason: 'Potwierdzenie wysyłki zamówienia — sprawa prywatna.', kind: 'other', course: null,
+      title: 'Zamówienie 48211 wysłane', summary: 'Sklep potwierdza nadanie paczki z zamówieniem.', key_points: [], deadlines: [], tags: [],
+    },
+  },
+  {
+    mail: {
       from: '"Sklep Papierniczy" <oferty@sklep-papier.pl>',
       subject: '-30% na kalendarze 2027!',
       date: ago(7, 9),
@@ -238,7 +292,7 @@ const QUIZ = {
 const useCanned = !aiConfigured() || process.argv.includes('--canned');
 let added = 0;
 for (const e of EMAILS) {
-  const raw = await new MailComposer({ to: 'studentka@uczelnia.edu.pl', ...e.mail }).compile().build();
+  const raw = await new MailComposer({ to: 'mama.studiuje@o2.pl', ...e.mail }).compile().build();
   const id = await ingestRawEmail(raw, { source: 'demo' });
   if (!id) continue;
   added++;

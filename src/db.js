@@ -144,6 +144,72 @@ CREATE VIRTUAL TABLE IF NOT EXISTS search_index USING fts5(
 );
 `);
 
+// Nowsze tabele i kolumny (dopisywane także do istniejących baz).
+db.exec(`
+CREATE TABLE IF NOT EXISTS senders (
+  addr TEXT PRIMARY KEY,
+  name TEXT,
+  trust TEXT NOT NULL DEFAULT 'study',
+  source TEXT DEFAULT 'auto',
+  created_at TEXT DEFAULT (datetime('now'))
+);
+CREATE TABLE IF NOT EXISTS artifact_status (
+  key TEXT PRIMARY KEY,
+  done_at TEXT,
+  opened_at TEXT
+);
+CREATE TABLE IF NOT EXISTS chats (
+  id INTEGER PRIMARY KEY,
+  title TEXT,
+  mode TEXT DEFAULT 'ask',
+  course_id INTEGER REFERENCES courses(id) ON DELETE SET NULL,
+  created_at TEXT DEFAULT (datetime('now')),
+  updated_at TEXT DEFAULT (datetime('now'))
+);
+CREATE TABLE IF NOT EXISTS chat_messages (
+  id INTEGER PRIMARY KEY,
+  chat_id INTEGER NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+  role TEXT NOT NULL,
+  text TEXT NOT NULL,
+  sources TEXT,
+  created_at TEXT DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_chat_messages ON chat_messages(chat_id, id);
+`);
+
+function addColumn(table, column, type) {
+  const cols = db.prepare(`PRAGMA table_info(${table})`).all();
+  if (!cols.some((c) => c.name === column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
+}
+// quiz_flag: NULL = rozpoznaj automatycznie, 1 = to quiz, 0 = to nie quiz (decyzja użytkowniczki)
+addColumn('messages', 'quiz_flag', 'INTEGER');
+
+// ---------- Nadawcy ----------
+// "study": wykładowca / uczelnia (rozpoznany przez AI albo wskazany ręcznie),
+// "ignore": nadawca niezwiązany ze studiami — bez analizy AI.
+export function senderTrust(addr) {
+  if (!addr) return null;
+  return db.prepare('SELECT trust FROM senders WHERE addr = ?').get(String(addr).toLowerCase())?.trust ?? null;
+}
+
+export function setSender(addr, { name = null, trust = 'study', source = 'user' } = {}) {
+  const a = String(addr || '').trim().toLowerCase();
+  if (!a.includes('@')) return;
+  if (source === 'auto') {
+    // Automat nigdy nie nadpisuje decyzji użytkowniczki.
+    db.prepare('INSERT INTO senders(addr, name, trust, source) VALUES (?, ?, ?, ?) ON CONFLICT(addr) DO NOTHING').run(a, name, trust, source);
+  } else {
+    db.prepare(
+      `INSERT INTO senders(addr, name, trust, source) VALUES (?, ?, ?, 'user')
+       ON CONFLICT(addr) DO UPDATE SET trust = excluded.trust, source = 'user', name = COALESCE(excluded.name, senders.name)`,
+    ).run(a, name, trust);
+  }
+}
+
+export function removeSender(addr) {
+  db.prepare('DELETE FROM senders WHERE addr = ?').run(String(addr || '').toLowerCase());
+}
+
 export function getSetting(key, def = null) {
   const row = db.prepare('SELECT value FROM settings WHERE key = ?').get(key);
   return row ? row.value : def;
